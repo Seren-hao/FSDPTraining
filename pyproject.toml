@@ -1,0 +1,54 @@
+[project]
+name = "fsdp-training"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+description = "FSDPTurbo-powered end-to-end training best practices for LLM, multimodal, omni-modal, and diffusion models on Ascend."
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [
+  { name = "Huawei Technologies Co., Ltd." },
+]
+keywords = ["AI", "Ascend", "DeepLearning", "MultiModal", "MindSpeed"]
+dependencies = [
+    "numpy",
+    "av",
+    "ftfy",
+    "pandas",
+    "torch==2.10.0",
+    "torchvision",
+    "torchdata",
+    "diffusers>=0.38.0",
+    "transformers==5.2.0",
+    "accelerate",
+    "datasets<=5.0.1",
+    "pyarrow<=25.0.1",
+    "qwen_vl_utils",
+    "peft>=0.19.1",
+    "pydantic>=2.10.4",
+    "jsonargparse[all]>=4.40.0",
+    "rich",
+    "pyyaml",
+    "einops",
+    "numba"
+]
+
+[build-system]
+requires = ["setuptools >= 65.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+exclude = ["ci*", "docs", "sources", "tests*"]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "transformers[sentencepiece]",
+    "pytest-mock",
+]
+
+lint = [
+    "black",
+]
