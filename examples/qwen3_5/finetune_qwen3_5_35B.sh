@@ -11,12 +11,11 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 # export TRITON_CACHE_DIR=./triton_cache
 # rm -rf $TRITON_CACHE_DIR/*
 
-NPUS_PER_NODE=16
+NPUS_PER_NODE=16 # A3 系列设置为16，950 系列设置为8
 MASTER_ADDR=localhost
 MASTER_PORT=6000
 NNODES=1
 NODE_RANK=0
-WORLD_SIZE=$(($NPUS_PER_NODE*$NNODES))
 
 DISTRIBUTED_ARGS="
     --nproc_per_node $NPUS_PER_NODE \
