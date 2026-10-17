@@ -11,6 +11,7 @@ authors = [
 keywords = ["AI", "Ascend", "DeepLearning", "MultiModal", "MindSpeed"]
 dependencies = [
     "numpy",
+    "ninja",
     "av",
     "ftfy",
     "pandas",

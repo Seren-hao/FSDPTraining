@@ -1,0 +1,12 @@
+# 默认排除全部文件，只放行 CI 镜像构建所需内容。
+**
+!miniconda.sh
+!docker/
+!docker/Dockerfile.ci
+!docker/common/
+!docker/common/configure_yum_repo.sh
+!docker/scripts/
+!docker/scripts/ci/
+!docker/scripts/ci/ci_versions.json
+!docker/scripts/ci/build_ci_envs.py
+!docker/scripts/ci/check_env.py
