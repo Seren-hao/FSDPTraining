@@ -1,10 +1,10 @@
 {
-  "base_image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-beta.2-910b-openeuler24.03-py3.11",
+  "base_image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-910b-openeuler24.03-py3.12",
   "platform": {
     "architecture": "aarch64",
     "os": "openeuler24.03",
     "npu": "910b",
-    "cann": "9.2.0-beta.2"
+    "cann": "9.2.0"
   },
   "default_env": "ci_main",
   "miniconda": {
