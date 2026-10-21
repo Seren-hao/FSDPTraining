@@ -45,16 +45,36 @@ def validate_url(value):
     require(not parsed.username and not parsed.password, "Credential-bearing URLs are not supported")
 
 
+def parse_base_image(image):
+    """从基础镜像标签解析平台；允许带 registry 端口和 SHA256 digest 的引用。"""
+    require(isinstance(image, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", image))
+            and "://" not in image, "Invalid base_image reference")
+    reference, separator, digest = image.partition("@")
+    require(not separator or bool(re.fullmatch(r"sha256:[a-f0-9]{64}", digest)),
+            "Invalid base_image SHA256 digest")
+    # 只取镜像名之后的冒号，避免将 registry 的端口当成标签。
+    tag = reference.rsplit("/", 1)[-1].partition(":")[2]
+    match = re.fullmatch(
+        r"(?P<cann>[0-9][A-Za-z0-9._-]*)-(?P<npu>910b|910c|950)-"
+        r"(?P<os>[a-z][a-z0-9.]*)-py(?P<python>[0-9]+\.[0-9]+)", tag
+    )
+    require(match is not None,
+            "base_image tag must be <CANN>-<NPU>-<OS>-py<major.minor>; "
+            "untagged, latest and digest-only references cannot be inferred")
+    return match.groupdict()
+
+
 def validate_config(config):
     require(isinstance(config, dict), "Configuration must be a JSON object")
-    image = config.get("base_image")
-    require(isinstance(image, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*", image)),
-            "Invalid base_image reference")
+    base_platform = parse_base_image(config.get("base_image"))
     platform_config = config.get("platform", {})
     require(isinstance(platform_config, dict), "platform must be an object")
     for key, expected in PLATFORM.items():
         require(platform_config.get(key) == expected, f"Only {key}={expected} is supported")
-    require(bool(SAFE_VERSION.fullmatch(str(platform_config.get("cann", "")))), "Invalid CANN version")
+    for key in ("cann", "npu", "os"):
+        require(platform_config.get(key) == base_platform[key],
+                f"platform.{key}={platform_config.get(key)!r} does not match "
+                f"base_image {key}={base_platform[key]!r}")
     installer = config.get("miniconda", {})
     require(isinstance(installer, dict), "miniconda must be an object")
     validate_url(installer.get("url"))
@@ -113,17 +133,18 @@ def write_json(path, data):
 
 # 一次返回所需字段和最终配置，不重复启动 Python 取值。
 def build_plan(config, version, tag=None):
-    """按默认环境生成软件栈标签；显式 tag 覆盖主体，统一保留 -ci 后缀。"""
+    """基础镜像提供平台字段，目标 Conda 环境提供 Python 和 TorchNPU 版本。"""
+    base_platform = parse_base_image(config["base_image"])
     platform_config = config["platform"]
     environment = config["environments"][config["default_env"]]
     if tag is None:
         # 版本、CANN、TorchNPU、芯片、系统、Python、架构。
         tag = "-".join([
             version,
-            f"cann{platform_config['cann']}",
+            f"cann{base_platform['cann']}",
             f"torch_npu{environment['packages']['torch-npu']}",
-            platform_config["npu"],
-            platform_config["os"],
+            base_platform["npu"],
+            base_platform["os"],
             f"py{environment['python']}",
             platform_config["architecture"],
         ])

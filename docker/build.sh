@@ -22,7 +22,7 @@ Usage: bash docker/build.sh --image-type ci|runtime [OPTIONS]
   --image-type TYPE   Required for direct invocation: ci or runtime
                       runtime is reserved and not implemented yet
   --config FILE       Environment configuration (relative to current directory)
-  --base-image IMAGE  Override the base image; use a compatible CANN and platform
+  --base-image IMAGE  Override the base image; must match configured CANN/NPU/OS
   -v, --version VER   Version label for generated tags (default: main)
   --tag TAG           Override the tag body (without repository); append -ci
                       if absent. Default: version + software stack + architecture
@@ -30,6 +30,7 @@ Usage: bash docker/build.sh --image-type ci|runtime [OPTIONS]
   --dry-run           Validate and print the plan; no downloads or Docker calls
   -h, --help          Show this help
 
+Default tags use the base image CANN/NPU/OS and target environment Python/TorchNPU.
 The host needs Python >= 3.11, Docker >= 18.09, curl and sha256sum.
 HTTP(S)/NO_PROXY variables are forwarded without printing their values.
 No image push, container startup or training is performed.

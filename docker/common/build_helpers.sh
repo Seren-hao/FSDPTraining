@@ -30,7 +30,8 @@ run_docker_build() {
     local context="$1" dockerfile="$2" image_tag="$3" base_image="$4" no_cache="$5" log_file="$6"
     local proxy_name status
     local -a build_args pipe_results
-    build_args=(build --file "${context}/${dockerfile}" --tag "$image_tag"
+    # 构建阶段通过宿主机网络访问本机网络。
+    build_args=(build --network=host --file "${context}/${dockerfile}" --tag "$image_tag"
         --build-arg "BASE_IMAGE=${base_image}")
     # 只传变量名，避免在命令行中展开代理凭据。
     for proxy_name in http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY; do

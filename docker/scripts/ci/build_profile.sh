@@ -31,7 +31,9 @@ configure_image_build() {
 prepare_image_context() {
     local context="$1" script
     mkdir -p "${context}/docker/scripts/ci" "${context}/docker/common"
-    cp "${SCRIPT_DIR}/Dockerfile.ci" "${context}/docker/"
+    # 临时 Dockerfile 使用已解析的基础镜像作为默认值，避免 FROM 的空 ARG 警告。
+    sed "s|^ARG BASE_IMAGE$|ARG BASE_IMAGE=${BASE_IMAGE}|" \
+        "${SCRIPT_DIR}/Dockerfile.ci" > "${context}/docker/Dockerfile.ci"
     cp "${SCRIPT_DIR}/Dockerfile.ci.dockerignore" "${context}/.dockerignore"
     cp "${SCRIPT_DIR}/common/configure_yum_repo.sh" "${context}/docker/common/"
     for script in build_ci_envs.py check_env.py; do

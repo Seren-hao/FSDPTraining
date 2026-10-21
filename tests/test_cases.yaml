@@ -1,0 +1,16 @@
+# UT targets accept pytest files, directories and file::test node IDs.
+# CPU cases always run; NPU cases run only on the matching model (4-card contract).
+ut:
+  cpu:
+    - tests/ut/test_example.py
+  a2: []
+  a3: []
+  a5: []
+
+# Each ST name maps to shell_scripts/<name>.sh and baseline_results/<model>/<name>.json.
+# Cloud provides CPU and 8 NPU cards. Never reuse a baseline across models.
+st:
+  a2:
+    - finetune_qwen3_5_35B
+  a3: []
+  a5: []

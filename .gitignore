@@ -157,6 +157,7 @@ fsdp_turbo
 # test
 /tests/st/run_jsons/
 /tests/st/run_logs/
+/ci_artifacts/
 
 fusion_result.json
 cache_dir/
