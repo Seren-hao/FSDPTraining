@@ -25,19 +25,27 @@ fi
 echo "[CI] modify.txt:"
 cat "${WORKSPACE}/modify.txt"
 
-# 项目与测试依赖一次安装，pip 源写入全局配置。
+# pip 源写入全局配置。
 cat > /etc/pip.conf <<'EOF'
 [global]
 index-url = https://mirrors.huaweicloud.com/repository/pypi/simple
 trusted-host = mirrors.huaweicloud.com
 EOF
+
+# 将 FSDPTurbo 包复制到本仓库。
+cd "${WORKSPACE}"
+git clone https://gitcode.com/Ascend/FSDPTurbo.git
+cp -r FSDPTurbo/fsdp_turbo "${WORKSPACE}/CODE/"
+cd "${WORKSPACE}/CODE"
+
+# 安装本仓库依赖
 pip install -e '.[test]'
 echo "[CI] pip list:"
 pip list
 echo "[CI] npu-smi info:"
 npu-smi info
 
-export TRITON_CACHE_DIR="/home/FSDPTraining_ci_resource/triton_cache/"
+export TRITON_CACHE_DIR="/home/ci_resource/triton_cache/"
 mkdir -p "$TRITON_CACHE_DIR"
 echo "[CI] TRITON_CACHE_DIR: $TRITON_CACHE_DIR"
 exec python tests/run_tests.py --type "$type" --modify-file "${WORKSPACE}/modify.txt"
