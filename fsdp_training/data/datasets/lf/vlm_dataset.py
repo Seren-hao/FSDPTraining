@@ -10,7 +10,7 @@ from transformers.training_args import TrainingArguments
 
 from fsdp_training import envs
 from fsdp_training.distributed.parallel_state import is_parallel_state_initialized, get_parallel_state
-from fsdp_training.data.data_utils.func_utils.convert import (
+from fsdp_training.data.datasets.lf.func_utils.convert import (
     DataArguments,
     DatasetAttr,
     load_tokenizer,
@@ -21,9 +21,9 @@ from fsdp_training.data.data_utils.func_utils.convert import (
     PairwiseDatasetProcessor,
     PretrainDatasetProcessor,
 )
-from fsdp_training.data.data_utils.func_utils.log import get_logger
-from fsdp_training.data.data_utils.func_utils.model_args import ProcessorArguments
-from fsdp_training.data.data_utils.func_utils.template import get_template_and_fix_tokenizer
+from fsdp_training.data.datasets.lf.func_utils.log import get_logger
+from fsdp_training.data.datasets.lf.func_utils.model_args import ProcessorArguments
+from fsdp_training.data.datasets.lf.func_utils.template import get_template_and_fix_tokenizer
 from fsdp_training.utils.register import data_register
 
 
@@ -187,8 +187,8 @@ class AsyncPreprocessIterableDataset(IterableDataset):
                 thread.join(timeout=1)
 
 
-@data_register.register("huggingface")
-def get_qwen2vl_dataset(basic_param, preprocess_param, dataset_param, **kwargs):
+@data_register.register("lf")
+def get_vlm_dataset(basic_param, preprocess_param, dataset_param, **kwargs):
     data_args = DataArguments(**basic_param)
     process_args = ProcessorArguments(**preprocess_param)
     dataset_attr = DatasetAttr(**dataset_param["attr"])

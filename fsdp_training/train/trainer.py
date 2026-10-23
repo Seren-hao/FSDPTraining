@@ -19,7 +19,6 @@ from fsdp_training.utils.device import (
 )
 from fsdp_training.distributed.parallel_state import init_parallel_state, get_parallel_state
 from fsdp_training.models.modelhub import ModelHub
-from fsdp_training.models.model_container import ModelContainer
 from fsdp_training.distributed.torch_parallelize import ParallelApplier
 from fsdp_training.features.apply_features import FeaturesApplier
 from fsdp_training.utils.utils import to_empty_if_needed, init_model_weights
@@ -209,11 +208,7 @@ class Trainer:
     def get_foundation_model(self):
         """Load the foundation model from the model hub."""
         args: Arguments = self.args
-        if getattr(args.model, "models", None):
-            from fsdp_training.models.model_container_hub import ModelContainerHub
-            model = ModelContainerHub.build(args.model, args.features, args.training)
-        else:
-            model = ModelHub.build(args.model, args.features, args.training)
+        model = ModelHub.build(args.model, args.features, args.training)
         return model
 
     def get_model(self, model_provider: Optional[Callable] = None):
@@ -227,15 +222,10 @@ class Trainer:
         """
         args = self.args
         model = self.get_foundation_model() if model_provider is None else model_provider()
-        is_container = isinstance(model, ModelContainer)
 
         # Apply LoRA adapters before FSDP2 sharding (if enabled)
         if args.training.lora.enable:
-            if is_container:
-                for name, sub_model in model.get_sub_models().items():
-                    setattr(model, name, self.enable_lora(sub_model))
-            else:
-                model = self.enable_lora(model)
+            model = self.enable_lora(model)
 
         # Apply parallelization strategy and model features
         self.model_features_applier.pre_fully_shard_apply(model)
@@ -253,17 +243,6 @@ class Trainer:
                 raise ValueError(
                     "Must set `training.load` when `training.load_rank0_and_broadcast` is True, otherwise the model will be initialized with meta device but no weights will be loaded."
                 )
-
-            if is_container:
-                for _name, sub_model in model.get_sub_models().items():
-                    if getattr(sub_model, "_ms_mm_meta_init", False):
-                        to_empty_if_needed(sub_model, device=device)
-                if args.training.load is None and not args.training.load_rank0_and_broadcast:
-                    for _name, sub_model in model.get_sub_models().items():
-                        if getattr(sub_model, "_ms_mm_meta_init", False) and not getattr(
-                            sub_model, "_weights_loaded", False
-                        ):
-                            init_model_weights(sub_model, seed=args.training.seed)
             else:
                 to_empty_if_needed(model, device=device)
                 if args.training.load is None and not args.training.load_rank0_and_broadcast:
@@ -271,12 +250,7 @@ class Trainer:
                         init_model_weights(model, seed=args.training.seed)
 
             if args.training.lora.enable:
-                if is_container:
-                    for _name, sub_model in model.get_sub_models().items():
-                        if getattr(sub_model, "_ms_mm_meta_init", False):
-                            initialize_lora_weights(sub_model, seed=args.training.seed)
-                else:
-                    initialize_lora_weights(model, seed=args.training.seed)
+                initialize_lora_weights(model, seed=args.training.seed)
 
         if args.training.lora.enable:
             self.lora_weight_manager = LoraWeightManager(model, lora_config=args.training.lora)

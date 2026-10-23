@@ -18,11 +18,9 @@ from typing import Optional, Tuple, Callable
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from transformers.utils import TransformersKwargs
 from transformers.cache_utils import Cache
-from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.processing_utils import Unpack
 from transformers.masking_utils import create_causal_mask
 

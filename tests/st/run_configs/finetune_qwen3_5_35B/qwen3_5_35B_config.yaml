@@ -28,7 +28,7 @@ parallel:
 ### 数据相关配置
 data:
   dataset_param: &TRAIN_DATASET_PARAM
-    dataset_type: huggingface
+    dataset_type: lf
     #数据集属性
     attr:
       images: images
@@ -169,7 +169,7 @@ training:
   use_deter_comp: false
   plugin:
     - fsdp_training/models/qwen3_5_moe
-    - fsdp_training/data/datasets/huggingface
+    - fsdp_training/data/datasets/lf
 
 # 工具配置
 tools:

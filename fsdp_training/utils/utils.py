@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, Callable, Optional
+from typing import Dict, Any, Optional
 import time
 
 import torch
@@ -82,28 +82,6 @@ def to_empty_if_needed(
         return torch.empty_like(t, device=buffer_target) if t.device != buffer_target else t
 
     return model._apply(_replace_tensor, recurse=recurse)
-
-
-def setup_module_weights(
-    module,
-    ckpt_path: Optional[str],
-    load_fn: Callable[[], bool],
-    init_fn: Optional[Callable] = None,
-    device: str = "cpu",
-):
-    """Materialize a module and load pretrained weights via ``load_fn``, falling back to ``init_fn`` random init; returns True when pretrained weights were loaded."""
-    # Build-time weight-loading flow: materialize only meta tensors (params AND buffers)
-    # onto ``device`` (default CPU), required before ``load_state_dict`` inside ``init_empty_weights``.
-    to_empty_if_needed(module, device, only_meta=True, buffer_device=device)
-
-    loaded = False
-    if ckpt_path is not None:
-        loaded = load_fn()
-
-    if not loaded and init_fn is not None:
-        init_fn()
-
-    return loaded
 
 
 def tensor_to_dtensor(t: torch.Tensor, device_mesh, placements):

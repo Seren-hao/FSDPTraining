@@ -41,7 +41,6 @@ class ModelArguments(BaseArguments):
         metadata={
             "help": "Parameter dtype cast applied after model build (e.g. 'bf16'). "
                     "Unset keeps the legacy default of casting to fp32. "
-                    "In ModelContainer mode it can be set per sub-model independently."
         },
     )
     mtp_num_layers: int = field(
@@ -59,12 +58,4 @@ class ModelArguments(BaseArguments):
     chunk_layer_types: List[str] = field(
         default_factory=lambda: ["full_attention", "linear_attention"],
         metadata={"help": "Qwen3.5 decoder layer types on which chunk_layer is enabled."},
-    )
-    models: Optional[Dict[str, Any]] = field(
-        default=None,
-        metadata={
-            "help": "Optional per-sub-model configurations for ModelContainer mode. "
-                    "When set, each sub-model is built independently and assembled "
-                    "into a registered container model."
-        },
     )

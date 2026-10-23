@@ -5,10 +5,10 @@ import logging
 import torch
 from transformers import DataCollatorForLanguageModeling
 
-from fsdp_training.data.data_utils.func_utils.collator import MultiModalDataCollatorForSeq2Seq
-from fsdp_training.data.data_utils.func_utils.convert import load_tokenizer, update_tokenizer_with_chat_template, IGNORE_INDEX
-from fsdp_training.data.data_utils.func_utils.model_args import ProcessorArguments
-from fsdp_training.data.data_utils.func_utils.template import get_template_and_fix_tokenizer
+from fsdp_training.data.datasets.lf.func_utils.collator import MultiModalDataCollatorForSeq2Seq
+from fsdp_training.data.datasets.lf.func_utils.convert import load_tokenizer, update_tokenizer_with_chat_template, IGNORE_INDEX
+from fsdp_training.data.datasets.lf.func_utils.model_args import ProcessorArguments
+from fsdp_training.data.datasets.lf.func_utils.template import get_template_and_fix_tokenizer
 from fsdp_training.distributed.parallel_state import get_parallel_state
 
 logger = logging.getLogger(__name__)
