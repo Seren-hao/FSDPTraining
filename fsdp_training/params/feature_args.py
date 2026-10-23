@@ -218,9 +218,9 @@ class ChunkMbsPlanConfig(BaseArguments):
         metadata={"help": "chunk_mbs, batchsize dim"}
     )
 
-    chunk_arg_indexs: List[int] = field(
+    chunk_arg_indexes: List[int] = field(
         default=[0],
-        metadata={"help": "chunk_mbs, chunk args indexs"}
+        metadata={"help": "chunk_mbs, chunk args indexes"}
     )
 
     chunk_kwarg_names: List[str] = field(
@@ -335,4 +335,28 @@ class FeatureArguments(BaseArguments):
         if impl != "cce" and plan.vocab_tile_size is not None:
             # vocab tile only applies to cce
             plan.vocab_tile_size = None
+        return self
+
+    @model_validator(mode="after")
+    def _validate_enabled_chunkmbs_plan(self):
+        # Mirrors FSDPTurbo's validate_chunk_batch_config checks: chunkmbs is
+        # the direct adapter to Turbo's chunk_batch API, whose config entry is
+        # not reachable from this repo (FSDPTurboConfig is never constructed).
+        # All checks are gated on the enable flag (the plan class cannot see
+        # it): the plan's default_factory builds an instance even when the
+        # feature is off, and unused plan values must not fail construction.
+        if not self.enable_chunk_mbs:
+            return self
+        plan = self.chunkmbs_plan
+        if plan.chunk_mbs <= 0:
+            raise ValueError(
+                f"chunkmbs_plan.chunk_mbs must be positive, got {plan.chunk_mbs}")
+        if not plan.chunk_arg_indexes and not plan.chunk_kwarg_names:
+            raise ValueError(
+                "chunkmbs_plan must specify chunk_arg_indexes or chunk_kwarg_names "
+                "when chunk_mbs is enabled.")
+        if not plan.apply_modules:
+            raise ValueError(
+                "features.chunkmbs_plan.apply_modules must not be empty when "
+                "features.enable_chunk_mbs=true.")
         return self

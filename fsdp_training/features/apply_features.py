@@ -18,7 +18,6 @@ from ..features.memory.chunk_layer import (
     get_chunk_layer_modules,
     prepare_chunk_layer_modules,
 )
-from ..features.communication.chunk_mbs import get_chunkmbs_modules, apply_chunkmbs_module
 from ..features.memory.recompute import recompute_modules
 from ..features.memory.swap_manager import SwapManager
 from ..optimizer.grad_norm_overlap import manager as grad_norm_overlap_manager
@@ -27,8 +26,9 @@ from ..optimizer.grad_norm_overlap import manager as grad_norm_overlap_manager
 logger = logging.getLogger(__name__)
 
 # TODO(FSDPTurbo): FeaturesApplier remains the stable facade. Recompute,
-# activation offload, chunk loss/chunk MBS, swap and optimizer hooks should be
+# activation offload, chunk loss, swap and optimizer hooks should be
 # delegated to FSDPTurbo once equivalent staged hooks are public.
+# Chunk MBS already delegates on demand (lazy import in apply_chunk_mbs).
 
 
 class FeaturesApplier:
@@ -206,8 +206,13 @@ class FeaturesApplier:
         if not getattr(self.config, "enable_chunk_mbs", False) or not getattr(self.config, "chunkmbs_plan", None):
             return
 
-        chunk_mbs_modules = get_chunkmbs_modules(model, self.config.chunkmbs_plan.apply_modules)
-        apply_chunkmbs_module(chunk_mbs_modules=chunk_mbs_modules, chunkmbs_cfg=self.config.chunkmbs_plan)
+        plan = self.config.chunkmbs_plan
+        from fsdp_turbo.memory.chunk_batch.chunk_batch import (
+            apply_chunkmbs_module,
+            get_chunkmbs_modules,
+        )
+        chunk_mbs_modules = get_chunkmbs_modules(model, plan.apply_modules)
+        apply_chunkmbs_module(chunk_mbs_modules=chunk_mbs_modules, chunkmbs_cfg=plan)
 
     def apply_optimizer_hook(self, model: torch.nn.Module, optimizer: torch.optim.Optimizer):
         # TODO(FSDPTurbo): Already Turbo-backed; keep lazy import because the

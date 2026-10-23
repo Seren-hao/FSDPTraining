@@ -133,7 +133,7 @@ features:
      - model.language_model.layers.{*}
     chunk_mbs: 2 # 这个表示的是chunk之后的micro batchsize
     batch_dim: 0
-    chunk_arg_indexs: [0]
+    chunk_arg_indexes: [0]
     chunk_kwarg_names: ["position_embeddings", "position_ids", "rope_deltas", "attention_mask"]
 
   # ep balance
