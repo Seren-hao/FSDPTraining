@@ -10,6 +10,7 @@
   - [环境搭建](#2-环境搭建)
   - [安装配套版本的TriTon-Ascend](#3-安装配套版本的triton-ascend)
   - [安装fla-npu以适配AscendC](#4-安装fla-npu以适配ascendc)
+  - [安装FSDPTurbo](#5-安装fsdpturbo)
 - [微调](#微调)
   - [准备工作](#1-准备工作)
   - [配置参数](#2-配置参数)
@@ -45,6 +46,7 @@ python -m pip install -e .
 python -m pip install --upgrade --no-deps torch-npu==2.10.0.post7 torchvision==0.25.0
 python -m pip install ninja
 ```
+
 <a id="jump1.3"></a>
 ### 3. 安装配套版本的Triton-Ascend
 
@@ -104,6 +106,17 @@ python scripts/check_packaged_wheel_api.py
 
 # 显示flash-linear-attention-npu 26.6.0
 pip list | grep fla
+```
+
+<a id="jump1.5"></a>
+### 5. 安装FSDPTurbo
+
+拉取并安装Ascend的FSDPTurbo：
+
+```shell
+git clone https://gitcode.com/Ascend/FSDPTurbo.git
+cd FSDPTurbo
+python -m pip install -e .
 ```
 
 ---

@@ -3,7 +3,7 @@ import logging
 import torch
 import torch.nn.functional as F
 
-from fsdp_training.features.memory.chunkloss.chunkloss import chunk_loss, calculate_lm_loss, fixed_cross_entropy
+from fsdp_turbo.memory.chunk_loss.chunk_loss import chunk_loss, calculate_lm_loss, fixed_cross_entropy
 from fsdp_training.features.memory.chunkloss.chunkloss_cce_fused import chunk_loss_cce_fused
 from fsdp_training.utils.constants import AVG_PER_STEP_TOKEN_NUM
 from fsdp_training.distributed.parallel_state import get_parallel_state
