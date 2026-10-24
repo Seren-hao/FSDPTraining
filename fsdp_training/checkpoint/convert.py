@@ -268,10 +268,12 @@ class Qwen35WeightTransformPipeline(WeightTransformPipeline):
                 dcp_key=dcp_key,
             )
 
-        # Permute fused MoE weights:
+        # TODO: Permute fused MoE weights:
+        # Since `permute` is currently implemented on the operator side,
+        # it will not be performed here; a better implementation approach will be introduced later.
         # experts.gate_up_proj [E, 2I, H] -> [E, H, 2I]
         # experts.down_proj [E, H, I] -> [E, I, H]
-        tensor = permute_moe_expert(key, tensor, self.expert_weight_patterns)
+        # tensor = permute_moe_expert(key, tensor, self.expert_weight_patterns)
         return key, tensor
 
     @staticmethod
@@ -302,10 +304,12 @@ class Qwen35WeightTransformPipeline(WeightTransformPipeline):
                 dcp_key=key,
             )
 
-        # Permute fused MoE weights:
+        # TODO: Permute fused MoE weights:
+        # Since `permute` is currently implemented on the operator side,
+        # it will not be performed here; a better implementation approach will be introduced later.
         # experts.gate_up_proj [E, H, 2I] -> [E, 2I, H]
         # experts.down_proj [E, I, H] -> [E, H, I]
-        tensor = permute_moe_expert(key, tensor, self.expert_weight_patterns)
+        # tensor = permute_moe_expert(key, tensor, self.expert_weight_patterns)
         return {key: tensor}
 
 class Glm53FlashWeightTransformPipeline(WeightTransformPipeline):

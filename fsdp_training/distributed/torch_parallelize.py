@@ -1,11 +1,10 @@
 import torch
+from torch.distributed.fsdp import FSDPModule
 
 # TODO(FSDPTurbo): ParallelApplier remains the stable product-layer facade. Move
 # TP/EP/FSDP/prefetch implementations behind FSDPTurbo APIs without changing
 # Trainer.get_model() or the current application order.
 
-from .expert_parallel.expert_parallel import expert_parallelize_modules
-from .expert_parallel.expert_fully_shard_parallel import expert_fully_shard_modules
 from .fully_shard_parallel import fully_shard_parallel_modules, set_modules_to_prefetch
 from .parallel_state import get_parallel_state
 from ..params.parallel_args import ParallelArguments
@@ -33,18 +32,15 @@ class ParallelApplier:
     def apply_ep_modules(self, model):
         if not self.config.ep_plan.apply_efsdp_modules:
             self.config.ep_plan.apply_efsdp_modules = self.config.ep_plan.apply_modules
-        if self.config.ep_plan._gradient_divide_factor is None:
-            # The HSDP all-reduce over the edp replicate dim averages (divides by
-            # edp) on top of the reduce-scatter's 1/factor, so the effective
-            # divisor is factor * edp. For the expert gradient to land on the mean
-            # over the data-parallel group -- the scale the non-EP parameters get
-            # -- the factor must therefore be world_size / edp. With world_size it
-            # is silently 2x too small for every edp > 1, halving the experts'
-            # effective learning rate.
-            self.config.ep_plan._gradient_divide_factor = (
-                torch.distributed.get_world_size() / self.config.expert_data_parallel_size
-            )
+        if self.config.ep_plan.gradient_divide_factor is None:
+            self.config.ep_plan.gradient_divide_factor = torch.distributed.get_world_size()
+            if not hasattr(FSDPModule, "set_gradient_divide_factor"):
+                # The legacy setter scales only reduce-scatter; EDP still averages.
+                self.config.ep_plan.gradient_divide_factor /= self.parallel_state.expert_data_parallel_size
         if self.config.expert_parallel_size > 1 and self.config.ep_plan.apply_modules:
+            from fsdp_turbo.distributed.expert_parallel.expert_parallel import expert_parallelize_modules
+            from fsdp_turbo.distributed.expert_parallel.expert_fully_shard_parallel import expert_fully_shard_modules
+
             model = expert_parallelize_modules(model, self.parallel_state.get_ep_device_mesh(), self.config.ep_plan)
             model = expert_fully_shard_modules(model, self.parallel_state.get_ehsdp_device_mesh(), self.config.ep_plan, self.config.fsdp_plan)
             # Remove modules already handled by efsdp from the standard FSDP plan to prevent duplicate fully_shard errors

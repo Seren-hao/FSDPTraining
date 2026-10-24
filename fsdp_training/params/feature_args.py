@@ -229,13 +229,6 @@ class ChunkMbsPlanConfig(BaseArguments):
     )
 
 
-class EPBalancePlanConfig(BaseArguments):
-    max_dup_experts_num: int = field(
-        default=2,
-        metadata={"help": "max dup experts num"},
-    )
-
-
 class FeatureArguments(BaseArguments):
     swap_plan: SwapPlanConfig = field(default_factory=SwapPlanConfig)
 
@@ -264,12 +257,6 @@ class FeatureArguments(BaseArguments):
         metadata={"help": "Whether apply chunk_mbs"}
     )
     chunkmbs_plan: ChunkMbsPlanConfig = field(default_factory=ChunkMbsPlanConfig)
-
-    enable_ep_balance: bool = field(
-        default=False,
-        metadata={"help": "Whether apply ep balance strategy"}
-    )
-    ep_balance_plan: EPBalancePlanConfig = field(default_factory=EPBalancePlanConfig)
 
     skip_moe_pad_tokens: bool = field(
         default=False,

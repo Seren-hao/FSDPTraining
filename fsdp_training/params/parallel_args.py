@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Literal, Optional, Union
+from typing import List, Literal, Optional, Union, Callable
 import logging
 import torch
 
@@ -34,6 +34,11 @@ class FSDPPlanConfig(BaseArguments):
 
     cpu_offload: bool = False
 
+    # FSDP implementation strategy
+    # 'custom': Use FSDPTurbo custom FSDP implementation
+    # 'native': Use PyTorch native FSDP implementation (default)
+    fsdp_implementation: Literal["custom", "native"] = "native"
+
 
 class TPPlanConfig(BaseArguments):
     """Configuration for Tensor Parallelism (TP) plan."""
@@ -45,11 +50,18 @@ class TPPlanConfig(BaseArguments):
 class EPPlanConfig(BaseArguments):
     """Configuration for Expert Parallelism (EP) plan for MoE models."""
     apply_modules: List[str] = field(default_factory=list)
-    use_npu_fused_ops: bool = True
-    dispatcher: Literal["alltoall", "allgather", "mc2", "chunkmoe"] = "alltoall"
+    dispatcher: Union[Literal["all2all", "allgather", "mc2", "domino", "chunkmoe"], Callable, str] = None
+    fixed_router: bool = False
     apply_efsdp_modules: List[str] = field(default_factory=list)
-    _gradient_divide_factor: float = None
+    use_npu_fused_ops: bool = True
+    # Gradient divide factor for expert HSDP. When unset (None) it is
+    # computed in the config validation as ep * edp * efsdp.
+    gradient_divide_factor: Optional[float] = None
+    use_fused_ops: bool = True
+    use_swiglu: bool = True
 
+    # Fixed chunk count takes precedence over token-based chunk size. Zero
+    # disables that mode; with both zero, execute one chunk.
     moe_chunk_size: int = field(
         default=0,
         metadata={"help": "Chunk size for chunked MoE dispatch; 0 means no chunking (the whole token sequence is one chunk)."}
@@ -62,6 +74,14 @@ class EPPlanConfig(BaseArguments):
         default=False,
         metadata={"help": "Whether to enable Gradient Checkpointing (Activation Recomputation)."}
     )
+    enable_ep_balance: bool = field(
+        default=False,
+        metadata={"help": "Whether apply ep balance strategy"}
+    )
+    max_dup_experts_num: int = field(
+        default=2,
+        metadata={"help": "max dup experts num"},
+    )
 
     def model_post_init(self, __context):
         if self.moe_chunk_size > 0 and self.moe_num_chunks > 0:
@@ -70,6 +90,10 @@ class EPPlanConfig(BaseArguments):
                 "moe_num_chunks takes precedence and moe_chunk_size is ignored.",
                 self.moe_chunk_size, self.moe_num_chunks,
             )
+        if self.max_dup_experts_num < 0:
+            raise ValueError("max_dup_experts_num must be non-negative.")
+        if self.enable_ep_balance and self.dispatcher not in ("all2all", "allgather"):
+            raise ValueError("EP balance only supports all2all, allgather dispatchers.")
 
 
 class RecomputePlanConfig(BaseArguments):
