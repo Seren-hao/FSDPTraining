@@ -23,7 +23,7 @@ parallel:
   ep_plan:
     apply_modules:
       - model.language_model.layers.{*}.mlp.experts
-    dispatcher: alltoall
+    dispatcher: all2all
 
 ### 数据相关配置
 data:
