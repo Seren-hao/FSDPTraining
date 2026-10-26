@@ -42,9 +42,9 @@ cd FSDPTraining
 # 安装并激活conda环境
 conda create -n qwen3_5 python=3.12
 conda activate qwen3_5
-python -m pip install -e .
-python -m pip install --upgrade --no-deps torch-npu==2.10.0.post7 torchvision==0.25.0
-python -m pip install ninja
+pip install -e .
+pip install --upgrade --no-deps torch-npu==2.10.0.post7 torchvision==0.25.0
+pip install ninja
 ```
 
 <a id="jump1.3"></a>
@@ -64,21 +64,24 @@ pip install triton-ascend==3.2.2 --extra-index-url=https://triton-ascend.osinfra
 拉取flash-linear-attention-npu代码仓，并进入代码仓根目录
 
 ```bash
-git clone https://github.com/flashserve/flash-linear-attention-npu -b v26.6.0
+git clone https://github.com/flashserve/flash-linear-attention-npu -b v26.9.1
 cd flash-linear-attention-npu
 ```
 
-安装步骤：可参考fla-npu仓README：[flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.6.0/README.md)
+安装步骤：可参考fla-npu仓README：[flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.9.1/README.md)
 
-> **说明：** 请确保操作系统已安装 `gawk`和`cmake`，否则后续安装会失败。可参考以下命令安装：
+> **说明：** 请确保构建环境已安装 `gawk` 和 `cmake>=3.16`，否则后续环境检查或编译会失败。可参考以下命令安装：
 
 ```shell
 # Ubuntu / Debian
 apt-get update
-apt-get install gawk cmake
+apt-get install -y gawk
 # openEuler / CentOS / RHEL
-yum update
-yum install gawk cmake
+yum install -y gawk
+
+# 避免旧版系统软件源安装到低于 3.16 的 cmake
+python -m pip install "cmake>=3.16"
+cmake --version
 ```
 
 推荐使用以下安装命令
@@ -88,24 +91,25 @@ yum install gawk cmake
 source /usr/local/Ascend/cann/set_env.sh
 
 python -m pip install -r requirements.txt
-python scripts/check_npu_env.py --build-only
+python scripts/check_npu_env.py
 
-# --soc 需指定为当前机器芯片类型 {ascend910b/ascend910_93/ascend950}
-FLA_NPU_SOC=ascend910_93 python -m pip wheel --no-build-isolation --no-deps . -w dist
-python -m pip install --force-reinstall --no-deps dist/flash_linear_attention_npu-*.whl
+# 按训练设备选择目标 SoC：A2=ascend910b，A3=ascend910_93，950=ascend950。
+# 以下命令以 A3 为例；A2/950 请分别替换为 ascend910b/ascend950。
+FLA_NPU_SOC=ascend910_93 python scripts/build_wheel.py
+
+# 输入以下命令后，按 Tab 键补全 wheel 文件名，再按 Enter 执行。
+# 请确认补全的 .whl 文件名与 build_wheel.py 本次构建输出一致。
+python -m pip install --force-reinstall --no-deps dist/flash_linear_attention_npu
 ```
 
 检验fla_npu是否安装成功
 
 ```bash
-# 显示True
-python -c "import fla_npu; import torch; print(hasattr(torch.ops.npu, 'npu_chunk_fwd_o'))"
+# import fla_npu 成功表示 wheel 内嵌 OPP 和 op_api 可正常加载；显示 True 表示 Kimi-K3 所需接口齐全。
+python -c "import fla_npu; from fla_npu.ops import ascendc; names = ('chunk_fwd_o', 'chunk_kda_fwd', 'chunk_kda_bwd'); missing = [name for name in names if not hasattr(ascendc, name)]; assert not missing, f'missing fla-npu Kimi-K3 AscendC APIs: {missing}'; print('Kimi-K3 AscendC API check passed.')"
 
 # 显示Packaged wheel API check passed.
 python scripts/check_packaged_wheel_api.py
-
-# 显示flash-linear-attention-npu 26.6.0
-pip list | grep fla
 ```
 
 <a id="jump1.5"></a>
@@ -116,7 +120,8 @@ pip list | grep fla
 ```shell
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
 cd FSDPTurbo
-python -m pip install -e .
+pip install -e .
+cd ..
 ```
 
 ---

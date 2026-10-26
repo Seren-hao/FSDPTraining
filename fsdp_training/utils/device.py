@@ -47,6 +47,11 @@ def set_accelerator_compatible(fallback_module=None):
             continue
         setattr(accelerator_module, attr, getattr(torch.accelerator, attr))
 
+    # Keep current_stream paired with the backend-specific Stream/Event types.
+    if fallback_module is not None:
+        for attr in ('Stream', 'Event', 'stream', 'current_stream', 'set_stream'):
+            setattr(accelerator_module, attr, getattr(fallback_module, attr))
+
     accelerator_module.__getattr__ = accelerator_getattr(accelerator_module, fallback_module)
     torch.accelerator = accelerator_module
     sys.modules['torch.accelerator'] = accelerator_module

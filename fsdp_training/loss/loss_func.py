@@ -1,10 +1,9 @@
 import logging
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
 
-from fsdp_turbo.memory.chunk_loss.chunk_loss import chunk_loss, calculate_lm_loss, fixed_cross_entropy
-from fsdp_training.features.memory.chunkloss.chunkloss_cce_fused import chunk_loss_cce_fused
 from fsdp_training.utils.constants import AVG_PER_STEP_TOKEN_NUM
 from fsdp_training.distributed.parallel_state import get_parallel_state
 from fsdp_training.distributed.context_parallel.communication import split_forward_gather_backward_with_cp
@@ -12,6 +11,39 @@ from fsdp_training.log import print_rank
 
 
 logger = logging.getLogger(__name__)
+
+
+def fixed_cross_entropy(
+    source: torch.Tensor,
+    target: torch.Tensor,
+    alpha: Optional[torch.Tensor] = None,
+    ignore_index: int = -100,
+    reduction: str = "sum",
+    **kwargs,
+) -> torch.Tensor:
+    """Normalize cross entropy by a scalar, per-sample or per-token alpha.
+
+    Supports ``sum`` and ``none`` reductions and returns a scalar loss.
+    """
+    loss = F.cross_entropy(source, target, ignore_index=ignore_index, reduction=reduction)
+    if alpha is not None:
+        alpha = alpha.to(loss.device)
+
+    if reduction == "sum":
+        loss = loss / alpha
+    elif reduction == "none":
+        if alpha.ndim == 0:
+            loss = loss.sum() / alpha
+        elif alpha.ndim >= 2 and alpha.shape[1] > 1:
+            loss = loss.view(alpha.shape[0], -1)
+            loss = (loss / alpha).sum()
+        else:
+            loss = loss.view(alpha.shape[0], -1)
+            loss = (loss.sum(1) / alpha).sum()
+    else:
+        raise ValueError(f"Unsupported reduction mode: {reduction}. Use 'sum' or 'none'.")
+
+    return loss
 
 
 def calculate_chunk_size(batch_size: int, total_size: int) -> int:
@@ -177,6 +209,8 @@ def build_loss_func(
                 "please enable only one chunk loss implementation."
             )
 
+        from fsdp_turbo.memory.chunk_loss.chunkloss_cce_fused import chunk_loss_cce_fused
+
         # CCE does token chunking via vocab tiles internally, so it must never re-enter
         # get_loss_func_params' token-chunk branch. Other loss paths (e.g. dynamic chunk
         # loss) may have injected total_chunk_size / cu_seqlens into _kwargs; strip them
@@ -206,6 +240,8 @@ def build_loss_func(
             return loss / alpha
 
     elif chunk_size or kwargs.get('total_chunk_size', None):
+        from fsdp_turbo.memory.chunk_loss.chunk_loss import chunk_loss, calculate_lm_loss
+
         # Return a closure that computes the chunked language modeling loss using the prepared config.
 
         def loss_func(hidden_states, head_weight, head_bias, labels=None):

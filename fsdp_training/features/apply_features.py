@@ -12,7 +12,6 @@ from ..params.feature_args import FeatureArguments
 from ..params.parallel_args import ParallelArguments
 from ..features.memory.async_offload import async_offload_modules, get_offload_modules
 from ..features.memory.act_stash import apply_act_stash_modules
-from fsdp_turbo.memory.chunk_loss.chunkloss_lm_head import apply_chunkloss_module, get_chunkloss_module
 from ..features.memory.chunk_layer import (
     finalize_chunk_layer_modules,
     get_chunk_layer_modules,
@@ -177,6 +176,9 @@ class FeaturesApplier:
             setattr(model, "enable_dynamic_chunk_loss", True)
         else:
             return
+
+        from fsdp_turbo.memory.chunk_loss.chunkloss_lm_head import apply_chunkloss_module, get_chunkloss_module
+
         chunkloss_module = get_chunkloss_module(model, plan)
         apply_chunkloss_module(chunkloss_module)
 
