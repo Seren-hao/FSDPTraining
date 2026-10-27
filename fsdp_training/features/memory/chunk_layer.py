@@ -1,10 +1,13 @@
+"""Chunk-layer scheduling over the shared swap cache."""
+
 import logging
 from dataclasses import dataclass
 from functools import wraps
 
 import torch
 
-from fsdp_training.features.memory.swap_core import SwapCache
+from fsdp_turbo.memory.swap.swap_core import SwapCache
+
 from fsdp_training.log import print_rank
 
 

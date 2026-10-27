@@ -8,17 +8,14 @@ from dataclasses import dataclass
 
 import torch
 
+from fsdp_turbo.memory.swap.swap_core import SwapCache, SwapHandle
+
 from fsdp_training.utils.decorators import Singleton
 from fsdp_training.utils.device import (
     create_stream,
     create_event,
     get_current_stream,
     switch_to_specified_stream,
-)
-from fsdp_training.features.memory.slab_arena import SlabArena
-from fsdp_training.features.memory.swap_core import (
-    SwapCache,
-    SwapHandle as TensorSwapHandle,
 )
 
 
@@ -84,7 +81,7 @@ class LayerCache(ABC):
         self.copy_events: dict[tuple[str, str, int], object] = {}
         self.released_storage_ids = set()
         self.device_tensors: dict[str, torch.Tensor] = {}
-        self.swap_handles: dict[str, TensorSwapHandle] = {}
+        self.swap_handles: dict[str, SwapHandle] = {}
 
     @abstractmethod
     def prepare_cache(

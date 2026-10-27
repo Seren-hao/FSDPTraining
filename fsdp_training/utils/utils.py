@@ -162,7 +162,7 @@ def _precreate_dtensor_rng_tracker(model, seed: Optional[int] = None):
 
 
 def init_model_weights(model, seed: Optional[int] = None):
-    post_init_modules = []
+    post_init_parameters = []
 
     def _pre_init_weights():
         # Find the parameters that cannot be initialized with Dtensor type, restore full_tensor, and then shard after initialization is complete
@@ -170,22 +170,28 @@ def init_model_weights(model, seed: Optional[int] = None):
             setattr(module, "_is_initialized", False)
             if getattr(module, "_is_hf_initialized", False):
                 module._is_hf_initialized = False
+            parameter_name = None
             if isinstance(module, torch.nn.Embedding) and module.padding_idx is not None:
-                post_init_modules.append([name, module.weight.data.device_mesh, module.weight.data.placements])
-                full_weight = torch.empty(module.weight.data.shape, device=module.weight.device)
-                module.weight = torch.nn.Parameter(full_weight, requires_grad=module.weight.requires_grad)
+                parameter_name = "weight"
+            elif isinstance(getattr(module, "A_log", None), DTensor):
+                parameter_name = "A_log"
+            if parameter_name is not None:
+                parameter = getattr(module, parameter_name)
+                post_init_parameters.append([name, parameter_name, parameter.data.device_mesh, parameter.data.placements])
+                full_weight = torch.empty(parameter.data.shape, device=parameter.device, dtype=parameter.data.dtype)
+                setattr(module, parameter_name, torch.nn.Parameter(full_weight, requires_grad=parameter.requires_grad))
 
     def _post_init_weights():
-        if not post_init_modules:
+        if not post_init_parameters:
             return
 
-        for post_init_name, device_mesh, placements in post_init_modules:
+        for post_init_name, parameter_name, device_mesh, placements in post_init_parameters:
             for name, module in model.named_modules():
                 if name != post_init_name:
                     continue
-                if isinstance(module, torch.nn.Embedding) and module.padding_idx is not None:
-                    dtensor = tensor_to_dtensor(module.weight.data, device_mesh, placements)
-                    module.weight = torch.nn.Parameter(dtensor, requires_grad=module.weight.requires_grad)
+                parameter = getattr(module, parameter_name)
+                dtensor = tensor_to_dtensor(parameter.data, device_mesh, placements)
+                setattr(module, parameter_name, torch.nn.Parameter(dtensor, requires_grad=parameter.requires_grad))
 
     _precreate_dtensor_rng_tracker(model, seed)
     _pre_init_weights()

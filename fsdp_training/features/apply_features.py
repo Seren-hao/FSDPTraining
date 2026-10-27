@@ -7,22 +7,25 @@ import transformers
 if version.parse(transformers.__version__) >= version.parse("5.2.0"):
     from transformers.utils.output_capturing import _CAN_RECORD_REGISTRY
 
+from fsdp_training.utils.import_utils import require_fsdp_turbo
 from fsdp_training.utils.str_match import module_name_match
 from ..params.feature_args import FeatureArguments
 from ..params.parallel_args import ParallelArguments
 from ..features.memory.async_offload import async_offload_modules, get_offload_modules
-from ..features.memory.act_stash import apply_act_stash_modules
-from ..features.memory.chunk_layer import (
-    finalize_chunk_layer_modules,
-    get_chunk_layer_modules,
-    prepare_chunk_layer_modules,
-)
 from ..features.memory.recompute import recompute_modules
-from ..features.memory.swap_manager import SwapManager
 from ..optimizer.grad_norm_overlap import manager as grad_norm_overlap_manager
 
 
 logger = logging.getLogger(__name__)
+
+
+def _chunk_layer_requested(model) -> bool:
+    """chunk_layer config-intent probe: chunk_layer_chunks > 1 is necessary, not
+    sufficient — full eligibility is chunk_layer.get_chunk_layer_modules' job."""
+    return any(
+        int(getattr(module, "chunk_layer_chunks", 1)) > 1
+        for _, module in model.named_modules()
+    )
 
 # TODO(FSDPTurbo): FeaturesApplier remains the stable facade. Recompute,
 # activation offload, chunk loss, swap and optimizer hooks should be
@@ -40,9 +43,21 @@ class FeaturesApplier:
         # registry cleanup in on_step_end); TrainEngine/trainer stay unaware.
         grad_norm_overlap_manager.configure(self.config.enable_grad_norm_overlap)
 
-    def _ensure_swap_manager(self) -> SwapManager:
+    def _ensure_swap_manager(self):
         if self.swap_manager is None:
-            self.swap_manager = SwapManager(getattr(self.config, "swap_plan", None))
+            from fsdp_turbo.memory.swap.swap_manager import SwapManager, SwapPlanConfig
+            # Explicit field-by-field conversion: a training/turbo schema
+            # drift raises here instead of silently degrading.
+            plan = self.config.swap_plan
+            self.swap_manager = SwapManager(SwapPlanConfig(
+                capacity_mb=plan.capacity_mb,
+                keep_rate=plan.keep_rate,
+                enable_prefetch=plan.enable_prefetch,
+                cpu_arena_slab_size_mb=plan.cpu_arena_slab_size_mb,
+                cpu_arena_pool_policy=plan.cpu_arena_pool_policy,
+                pin_memory=plan.pin_memory,
+                eviction_policy=plan.eviction_policy,
+            ))
         return self.swap_manager
 
     def on_step_end(self):
@@ -67,11 +82,28 @@ class FeaturesApplier:
         if not getattr(self.config, "recompute", False) or not getattr(self.config, "recompute_plan", None):
             return
 
-        op_replay_scopes = getattr(self.config.recompute_plan, "op_replay_scopes", None)
-        op_cache = None
-        if op_replay_scopes:
+        plan = self.config.recompute_plan
+        context_fn = None
+        if getattr(plan, "op_replay_scopes", None):
+            require_fsdp_turbo("recompute_plan.op_replay_scopes")
+            from fsdp_turbo.memory.op_replay.op_replay import (
+                OpReplayScopeConfig,
+                build_op_replay_context_fn,
+            )
             op_cache = self._ensure_swap_manager().get_cache("op_replay")
-        model = recompute_modules(model, self.config.recompute_plan, op_cache=op_cache)
+            # Explicit field-by-field conversion: a training/turbo schema
+            # drift raises here instead of silently degrading.
+            scope_configs = [
+                OpReplayScopeConfig(
+                    name=scope.name,
+                    apply_modules=list(scope.apply_modules),
+                    save_rng=scope.save_rng,
+                    cache_ops=scope.cache_ops,
+                )
+                for scope in plan.op_replay_scopes
+            ]
+            context_fn = build_op_replay_context_fn(model, scope_configs, plan.use_reentrant, op_cache)
+        model = recompute_modules(model, plan, context_fn=context_fn)
 
     def apply_activation_offload_modules(self, model):
         if (
@@ -83,6 +115,8 @@ class FeaturesApplier:
 
         plan = self.config.activation_offload_plan
         if getattr(plan, "impl", "legacy") == "stash":
+            require_fsdp_turbo("activation_offload_plan.impl='stash'")
+            from fsdp_turbo.memory.act_stash.act_stash import apply_act_stash_modules
             # ActStash: saved_tensors_hooks pure tenant of the shared swap cache
             cache = self._ensure_swap_manager().get_cache("actstash")
             apply_act_stash_modules(model, plan.apply_modules, cache)
@@ -91,9 +125,8 @@ class FeaturesApplier:
         activation_offload_modules = get_offload_modules(model, plan.apply_modules)
         async_offload_modules(activation_offload_modules)
 
-    def _validate_chunk_layer_requirements(self, model):
+    def _validate_chunk_layer_requirements(self, model, chunk_layer_modules):
         """Validate all prerequisites for every enabled chunk layer."""
-        chunk_layer_modules = get_chunk_layer_modules(model)
         if not chunk_layer_modules:
             return
 
@@ -155,17 +188,24 @@ class FeaturesApplier:
 
     def apply_prepare_chunk_layer_modules(self, model):
         """Install the single-chunk decoder only when chunk_layer is enabled."""
-        self._validate_chunk_layer_requirements(model)
-        if not get_chunk_layer_modules(model):
+        if not _chunk_layer_requested(model):
             return
-        prepare_chunk_layer_modules(model)
+        require_fsdp_turbo("chunk_layer_chunks > 1")
+        from fsdp_training.features.memory import chunk_layer
+        chunk_layer_modules = chunk_layer.get_chunk_layer_modules(model)
+        self._validate_chunk_layer_requirements(model, chunk_layer_modules)
+        chunk_layer.prepare_chunk_layer_modules(model)
 
     def apply_finalize_chunk_layer_modules(self, model):
         """Install the outer scheduler and bind its shared swap cache."""
-        if not get_chunk_layer_modules(model):
+        if not _chunk_layer_requested(model):
+            return
+        require_fsdp_turbo("chunk_layer_chunks > 1")
+        from fsdp_training.features.memory import chunk_layer
+        if not chunk_layer.get_chunk_layer_modules(model):
             return
         swap_cache = self._ensure_swap_manager().get_cache("chunk_layer")
-        finalize_chunk_layer_modules(model, swap_cache=swap_cache)
+        chunk_layer.finalize_chunk_layer_modules(model, swap_cache=swap_cache)
 
     def apply_chunkloss(self, model):
         plan = self.config.chunkloss_plan
@@ -229,7 +269,7 @@ class FeaturesApplier:
         #    recompute and activation offload are applied to each chunk independently.
         # 2. Recompute: Wraps the single-chunk forward to trade computation for activation memory.
         #    Op replay (recompute_plan.op_replay_scopes) remains a policy of this checkpoint
-        #    boundary and is wired inside recompute_modules.
+        #    boundary; its context_fn is built through the gated turbo module and injected.
         # 3. Activation Offload: Wraps the single-chunk forward to move saved activations to CPU.
         # 4. Finalize Chunk Layer: Installs the chunk scheduler outside recompute and offload.
         # 5. Chunk MBS: Splits the input batch into micro-batches. This must be the outermost wrapper

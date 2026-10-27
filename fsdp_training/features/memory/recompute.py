@@ -9,8 +9,6 @@ from torch.utils.checkpoint import checkpoint
 from fsdp_training.log import print_rank
 from fsdp_training.utils.str_match import module_name_match
 
-from .op_replay import build_op_replay_context_fn
-
 
 logger = logging.getLogger(__name__)
 _MXFP8_RECOMPUTE_CACHE = None
@@ -68,13 +66,16 @@ def _build_checkpoint_context_fn(module, context_fn, mxfp8_ctx_fn):
     return _compose_checkpoint_contexts(ctx_list)
 
 
-def recompute_modules(model, plan, op_cache=None):
+def recompute_modules(model, plan, context_fn=None):
     # Op replay (plan.op_replay_scopes, enabled when the list is non-empty) is a
-    # policy of the checkpoint boundary: patch its replay zones first so the zones
-    # fall inside the checkpoint wrap and the wrap picks up the context_fn.
-    # op_cache is the shared SwapCache from the SwapManager, required when op
-    # replay is enabled.
-    context_fn = build_op_replay_context_fn(model, plan.op_replay_scopes, plan.use_reentrant, op_cache)
+    # policy of the checkpoint boundary: the replay zones must be patched before
+    # the checkpoint wrap so the wrap picks up the context_fn, which is built
+    # and injected by the caller (FeaturesApplier).
+    if getattr(plan, "op_replay_scopes", None) and context_fn is None:
+        raise ValueError(
+            "recompute_plan.op_replay_scopes is configured but no context_fn was "
+            "injected; the op replay context is built by FeaturesApplier"
+        )
     specs = list(getattr(plan, "apply_modules", None) or [])
 
     # Dispatch each entry: matches a module in the model tree → wrap .forward;

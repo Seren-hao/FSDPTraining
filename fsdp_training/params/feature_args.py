@@ -8,9 +8,10 @@ from fsdp_training.config.arguments.base_args import BaseArguments
 
 
 class SwapPlanConfig(BaseArguments):
-    """Physical resources of the shared swap cache (HBM<->DDR async swap),
-    owned by the SwapManager. Memory features (op replay, act stash, ...)
-    obtain the shared cache from the manager as pure tenants.
+    """Physical resources of the shared swap cache (HBM<->DDR async swap).
+    Memory features (op replay, act stash, ...) obtain the shared cache as
+    pure tenants. The schema is owned by training and converted field-by-field
+    to the fsdp_turbo dataclass at the feature wiring point.
 
     Execution is always asynchronous (swap stream + event ordering, no host
     block); hosts without a usable device fail fast at cache construction.
@@ -58,7 +59,9 @@ class OpReplayScopeConfig(BaseArguments):
     """One op-replay scope: a region (apply_modules) with its own op whitelist
     and RNG policy. Scopes are independent; nested zones resolve to the
     innermost scope, and a module matched by several scopes is patched by the
-    first one in the list (list order = priority)."""
+    first one in the list (list order = priority). The schema is owned by
+    training and converted field-by-field to the fsdp_turbo dataclass at the
+    feature wiring point."""
     name: Optional[str] = field(
         default=None,
         metadata={"help": "Scope label, used in logs only."},
