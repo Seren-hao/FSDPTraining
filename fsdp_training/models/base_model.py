@@ -22,6 +22,7 @@ class BaseModel(ABC):
     def from_pretrained(
         cls,
         config: ModelArguments,
+        **kwargs,
     ):
         """
         Load model from pretrained weights.
@@ -36,7 +37,7 @@ class BaseModel(ABC):
 
     @classmethod
     @abstractmethod
-    def _from_config(cls, config: ModelArguments) -> "BaseModel":
+    def _from_config(cls, config: ModelArguments, **kwargs) -> "BaseModel":
         """
         Create model instance from configuration without loading pretrained weights.
         Typically used for initialization with meta device or when starting from scratch.

@@ -19,10 +19,6 @@ from fsdp_training.log import print_rank
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Add Turbo's model registry as the first lookup source when a
-# Turbo modeling implementation exists. Until then, use the registered local
-# Transformers source and retain this build/meta-init/freeze flow unchanged.
-
 
 def _apply_configured_dtype(model, model_args: ModelArguments):
     """Apply the requested parameter dtype while preserving complex model buffers."""
@@ -142,6 +138,7 @@ class ModelHub:
                     trust_remote_code=model_args.trust_remote_code,
                     _attn_implementation=model_args.attn_implementation
                 )
+
             except Exception as e:
                 # If config loading fails, treat as custom model
                 first_line = next(iter(str(e).splitlines()), "")

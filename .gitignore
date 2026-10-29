@@ -172,3 +172,6 @@ cache_dir/
 /docker/downloads/
 
 /gitleaks
+
+
+.claude
