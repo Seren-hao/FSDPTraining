@@ -1,0 +1,106 @@
+# DeepSeek-V4.1 使用指南
+
+## 目录
+
+- [环境安装](#环境安装)
+  - [安装 CANN](#1-安装-cann)
+  - [搭建 Python 环境](#2-搭建-python-环境)
+  - [安装 Triton-Ascend](#3-安装-triton-ascend)
+  - [安装 FSDPTurbo](#4-安装-fsdpturbo)
+- [微调](#微调)
+  - [准备工作](#1-准备工作)
+  - [配置参数](#2-配置参数)
+  - [启动微调](#3-启动微调)
+
+## 环境安装
+
+### 1. 安装 CANN
+
+安装与 NPU 型号匹配的驱动、固件和 CANN（Toolkit、ops、NNAL），具体参见 [CANN 软件安装](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/softwareinst/instg/instg_0000.html)。
+
+CANN软件提供进程级环境变量设置脚本，训练或推理场景下使用NPU执行业务代码前需要调用该脚本，否则业务代码将无法执行。
+
+```shell
+source /usr/local/Ascend/cann/set_env.sh
+source /usr/local/Ascend/nnal/atb/set_env.sh
+```
+
+以上命令以root用户安装后的默认路径为例，请用户根据set_env.sh的实际路径进行替换。
+
+### 2. 搭建 Python 环境
+
+克隆 FSDPTraining 仓库，创建 Python 3.12 环境并安装本仓依赖：
+
+```shell
+git clone https://gitcode.com/Ascend/FSDPTraining.git
+cd FSDPTraining
+conda create -n fsdptrain python=3.12
+conda activate fsdptrain
+python -m pip install -e .
+python -m pip install --upgrade --no-deps torch-npu==2.10.0.post7 torchvision==0.25.0
+python -m pip install ninja
+```
+
+### 3. 安装 Triton-Ascend
+
+安装配套版本的Triton-Ascend，请参考《Triton-Ascend》中的"[通过pip安装Triton-Ascend](https://triton-ascend.readthedocs.io/zh-cn/latest/installation_guide.html#piptriton-ascend)"章节，获取配套版本的Triton-Ascend安装指令。
+
+可参考如下安装命令：
+
+```shell
+# 注意：triton-ascend 3.2.0 及以下 Triton-Ascend 和 Triton 不能同时存在。需要先卸载社区 Triton，再安装 Triton-Ascend。
+pip install triton-ascend==3.2.2 --extra-index-url=https://triton-ascend.osinfra.cn/pypi/simple
+```
+
+### 4. 安装 FSDPTurbo
+
+DeepSeek-V4.1 的模型实现来自 FSDPTurbo。当前示例的 `model.config_path` 使用 `../FSDPTurbo/...`，因此从 FSDPTraining 仓库根目录执行以下命令，将两个仓库放在同一级目录：
+
+```shell
+git clone https://gitcode.com/Ascend/FSDPTurbo.git ../FSDPTurbo
+python -m pip install -e ../FSDPTurbo
+```
+
+如果已有本地 FSDPTurbo 工作区，跳过克隆步骤并将安装路径替换为实际路径。当前配置关闭了需要额外算子包的融合开关；启用这些开关时，再按 FSDPTurbo 对应算子的要求安装配套算子。
+
+---
+
+## 微调
+
+### 1. 准备工作
+
+启动前准备好以下内容：
+
+- 可访问的 DeepSeek-V4.1 模型目录，包含 tokenizer 文件。
+- DeepSeek 架构参数 JSON。当前示例通过 `model.config_path` 指向 FSDPTurbo 仓库中的 `config_8p_A5.json`；当前 Turbo 参数构造器要求与其 `ModelArgs` 匹配的字段格式，不能直接把 HF 原始 `config.json` 当作该 JSON 使用。
+- 符合当前多模态数据格式的 JSON/JSONL 数据集，字段需与配置中的 `messages`、`images` 对应。
+- 如需从已有训练检查点继续训练，在配置中设置 `training.load`；新初始化训练时不设置该字段。
+
+### 2. 配置参数
+
+编辑 `examples/deepseek_v41/deepseek_v41_config.yaml`：
+
+- `parallel`：设置 FSDP、EP 等并行规模。
+- `data.dataset_param.basic_parameters.dataset`：训练数据文件路径；同时检查 `cutoff_len` 等数据参数。
+- `data.dataset_param.dataset_type: deepseek_v41` 选择已注册的数据集工厂，`training.plugin` 需包含 `fsdp_training/data/datasets/deepseek_v41`。DeepSeek 数据适配位于 `datasets/deepseek_v41`，Dataset 使用 Hugging Face 读取和规范化消息，`collator_id: deepseek_v41` 调用 Turbo 渲染消息、分词及处理图像，再由通用 `Trainer.get_dataloader()` 构建 `StatefulDataLoader` 和 sampler。
+- 验证集通过通用的 `data.val_dataset_param` 配置，同样使用 `dataset_type: deepseek_v41`。沿用通用限制：当前两种随机 batch sampler 不支持验证所需的 `drop_last: false`；使用这些 sampler 时不要开启验证。
+- 图像输入由 Turbo processor 组织为嵌套的 `ImageInput` 列表；本仓 `move_to_device` 原样保留该列表，由 Turbo 模型搬运内部 Tensor，无需模型声明图像透传字段。
+- `model.model_name_or_path`：模型/tokenizer 目录。
+- `model.config_path`：显式指定 Turbo 架构参数 JSON。
+- `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek 底层调用 Turbo 的分块输出头，保持 `features.loss_cfg.loss_type: raw`。`chunkloss_plan.apply_module` 设置为 `model.head`，`chunk_size` 为正整数（示例为 512），`impl_type` 仅支持 `legacy`，暂不支持 `features.enable_dynamic_chunk_loss` 或 CCE。旧的 `model.chunk_loss`、`model.chunk_loss_size` 配置应删除。
+- `features.recompute`：开启本仓的 FFN 重计算，`features.recompute_plan.apply_modules` 仅支持 `model.layers.{*}.ffn` 或指定层的 FFN，不能覆盖整层或注意力。
+- 优化器和学习率调度统一使用 `training.optimizer`、`lr`、`lr_decay_style`、`lr_warmup_ratio`、`lr_min` 等通用配置。没有 Host Engram 表时保持原有优化器流程；存在时，通用构建器排除 Host 表后构建 dense 优化器（保留参数分组、EP 和学习率缩放），由本仓 `MultiOptimizer` 组合 dense 优化器与 Turbo `ActiveRowAdam`，传入 Host 表缓存的稀疏梯度并管理梯度清理。Training 的 `ModelState` 保存模型权重、Host 表及元数据，`OptimizerState` 保存普通和稀疏优化器状态。scheduler 走通用 `MultiLRScheduler` 分支，按相同的 warmup/decay 规则调度各子优化器，以 `dense`、`engram_sparse` 为键保存状态；不再读取旧的 `model_optimizer` checkpoint、scheduler 列表格式或数字键格式。
+- 分块 loss 和 FFN 重计算当前要求关闭 CP。分块 loss 不能与覆盖 `model.head`、`model` 或根模块的激活卸载配置同时使用。有标签时分块模式只返回 loss，`logits` 为 `None`。
+- `training.train_iters`：学习率和 batch 参数：按数据量及训练计划调整。
+
+单机卡数在 `examples/deepseek_v41/finetune_deepseek_v41.sh` 中通过 `NPUS_PER_NODE` 设置。多机训练时还需按集群修改 `NNODES`、`NODE_RANK`、`MASTER_ADDR` 和 `MASTER_PORT`。
+
+### 3. 启动微调
+
+在 FSDPTraining 仓库根目录运行：
+
+```shell
+bash examples/deepseek_v41/finetune_deepseek_v41.sh
+```
+
+训练日志写入 `logs/` 目录。

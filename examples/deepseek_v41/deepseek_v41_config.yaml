@@ -1,0 +1,132 @@
+# DeepSeek-V4.1-Flash 训练配置（FSDPTraining）
+# 首轮打通：expert_parallel_size=1，使用通用优化器；EP dispatcher 后续再开。
+
+# ---------- 并行策略 ----------
+parallel:
+  fully_shard_parallel_size: auto
+  fsdp_plan:
+    # 若开启 prefetch，请勿随意调整 apply_modules 顺序
+    apply_modules:
+      - model.layers.{*}
+      - model.vision.blocks.{*}
+      - model.vision.patch_embed
+      - model.aligner
+      - model.embed
+      - model.head
+    hook_modules:
+      - model.layers.{*}
+      - model.vision.blocks.{*}
+    param_dtype: bf16
+    reduce_dtype: fp32
+    # 保留异构 block 输出（BF16 hidden + FP32 HC 预混系数），不做整体 dtype 转换
+    output_dtype: null
+    cast_forward_inputs: false
+    num_to_forward_prefetch: 2
+    num_to_backward_prefetch: 2
+  ulysses_parallel_size: 1
+  expert_parallel_size: 1   # 首轮先关闭 EP；开启后再配 ep_plan.dispatcher
+  ep_plan:
+    apply_modules:
+      - model.layers.{*}.ffn.experts
+    dispatcher: all2all
+
+# ---------- 数据 ----------
+data:
+  dataset_param:
+    dataset_type: deepseek_v41 # 注册的数据处理入口，底层使用 Hugging Face JSON 数据集
+    # 数据集属性
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+
+    basic_parameters:
+      cutoff_len: 4096
+      dataset: /home/f00882724/datasets/mock/mock_data_pic_num_2_textlen_4096.jsonl
+      cache_dir: ./cache_dir/
+      overwrite_cache: false
+      max_samples: null
+
+  # 数据加载
+  dataloader_param:
+    pin_memory: true
+    shuffle: false
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 8
+    collate_param:
+      collator_id: deepseek_v41
+      ignore_pad_token_for_loss: true
+    enable_preload: false
+
+# ---------- 模型配置（由 ModelHub 经 model_id 统一构建） ----------
+model:
+  model_id: deepseek_v41
+  # 显式指定时从该 JSON 读取 DeepSeek 架构参数；未设置则从 model_name_or_path/config.json 读取。
+  config_path: ../FSDPTurbo/examples/deepseek_v41/model_config/config_8p_A5.json
+  model_name_or_path: "/home/f00882724/datasets/DeepSeek-V4.1-Flash"
+  # 用于 tokenizer 和配置回退；权重通过 training.load 加载。本配置未设置 training.load，因此从初始化权重开始。
+  dtype: null
+  head_compute_dtype: "fp32"
+  engram_storage_backend: "host_offload"
+  enable_engram: false   # host-offload Engram 需要 EP>1；优化器和学习率调度统一使用 training 下的通用配置
+  use_sparse_flash_attn: false
+  use_fused_lightning_indexer: false
+  use_fused_compressor: false
+  use_fused_mhc: false
+  use_fused_vision_flash_attn: false
+
+# ---------- 优化特性配置 ----------
+features:
+  # loss 配置：由 adapter 内部计算 cross_entropy 损失
+  loss_cfg:
+    loss_type: raw
+  # 与 Qwen 共用配置入口；DeepSeek 输出头的分块投影和 loss 由 Turbo 实现。
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: model.head
+    chunk_size: 512   # 每块的序列 token 数，必须为正整数
+    impl_type: legacy # 当前 Turbo 路径不支持 CCE 或 enable_dynamic_chunk_loss
+  # 仅支持 FFN 重计算；注意力含跨层共享状态，不能配置整个 model.layers.{*}。
+  recompute: true
+  recompute_plan:
+    apply_modules:
+      - model.layers.{*}.ffn
+    use_reentrant: false
+
+# ---------- 训练配置 ----------
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 3.0e-4
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.03
+  lr_min: 3.0e-5
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_eps: 1.0e-8
+  train_iters: 10   # 冒烟值；数据管线跑通后按实际数据量调整
+  val_interval: 0
+  clip_grad: 1.0
+  init_model_with_meta_device: true   # FSDP 分片后调用 Turbo 初始化；当前要求 enable_engram: false
+  optimizer: adamw
+  adam_fused: false
+  use_deter_comp: false
+  plugin:
+    - fsdp_training/models/deepseek_v41
+    - fsdp_training/data/datasets/deepseek_v41
+
+# ---------- 工具配置 ----------
+tools:
+  profile:
+    enable: false
+  memory_profile:
+    enable: false
+  tensorboard:
+    enable: false

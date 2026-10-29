@@ -25,9 +25,15 @@ logger = logging.getLogger(__name__)
 
 
 def _apply_configured_dtype(model, model_args: ModelArguments):
-    """Cast a freshly built model to fp32 unless the config pins a ``dtype`` (e.g. ``dtype: bf16``)."""
-    dtype = getattr(model_args, "dtype", None)
-    if dtype in (None, ""):
+    """Apply the requested parameter dtype while preserving complex model buffers."""
+    dtype = getattr(model_args, "dtype", "auto")
+    if dtype is None:
+        return model
+    if isinstance(dtype, str):
+        dtype = dtype.strip().lower()
+    if dtype == "":
+        return model
+    if dtype == "auto":
         return model.float()
     if not isinstance(dtype, torch.dtype):
         dtype = get_dtype(str(dtype).strip().lower())
@@ -93,8 +99,8 @@ class ModelHub:
         if meta_init:
             with init_empty_weights():
                 # NOTE: the dtype is taken from ``model_args`` (the YAML model
-                # section), not from the HF config, so only an explicitly
-                # configured ``dtype`` overrides the default fp32 cast.
+                # section), not from the HF config. ``auto`` casts to fp32;
+                # an explicitly empty value leaves the model's dtype unchanged.
                 model = _apply_configured_dtype(model_cls._from_config(transformer_config), model_args)
             for m in model.modules():
                 if getattr(m, "_is_hf_initialized", False):

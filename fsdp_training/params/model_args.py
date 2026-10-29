@@ -37,10 +37,10 @@ class ModelArguments(BaseArguments):
         metadata={"help": "List of module names to freeze during training."},
     )
     dtype: Optional[str] = field(
-        default=None,
+        default="auto",
         metadata={
             "help": "Parameter dtype cast applied after model build (e.g. 'bf16'). "
-                    "Unset keeps the legacy default of casting to fp32. "
+                    "'auto' casts to fp32; null or an empty string skips the cast. "
         },
     )
     mtp_num_layers: int = field(

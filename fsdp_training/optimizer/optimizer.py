@@ -43,7 +43,7 @@ DEFAULT_MUON_FALLBACK_PARAM_KEYWORDS = ["embedding", "embed_tokens", "output_lay
 
 class MultiOptimizer(Optimizer, Stateful):
     """
-    A container that handles multiple optimizers (for ep and non-ep parameters when ep+fsdp2 is enabled)
+    A container for EP/non-EP optimizers and optional Host Engram updates.
 
     Mapping of name -> torch.optim.Optimizer with convenience methods.
     Compatible with torch.distributed.checkpoint optimizer APIs that accept a Mapping.
@@ -57,11 +57,15 @@ class MultiOptimizer(Optimizer, Stateful):
         root_model: nn.Module,
         optimizers: dict,  # {"ep": opt1, "non_ep": opt2}
         key_names: list[str],
+        *,
+        engram_tables=(),
     ):
         self.model = root_model
         self.optimizers_dict = optimizers
         self._is_multi_optimizer: bool = True
         self.key_names = key_names
+        # Keep Host tables in optimizer order for sparse-gradient updates and cleanup.
+        self.engram_tables = tuple(engram_tables)
 
     @property
     def state(self):
@@ -86,16 +90,33 @@ class MultiOptimizer(Optimizer, Stateful):
         return all_groups
 
     def step(self) -> None:
-        for opt in self.optimizers_dict.values():
-            opt.step()
+        for name, opt in self.optimizers_dict.items():
+            if self.engram_tables and name == "engram_sparse":
+                # ActiveRowAdam consumes pending row gradients instead of weight.grad.
+                opt.step(sparse_gradients=[table.pending_sparse_grad() for table in self.engram_tables])
+                for table in self.engram_tables:
+                    table.mark_sparse_step_complete()
+            else:
+                opt.step()
 
-    def zero_grad(self) -> None:
+    def zero_grad(self, set_to_none: Optional[bool] = None) -> None:
         for opt in self.optimizers_dict.values():
-            opt.zero_grad()
+            if set_to_none is None:
+                opt.zero_grad()
+            else:
+                opt.zero_grad(set_to_none=set_to_none)
+        # The Host table's pending sparse gradients are not cleared by optimizer.zero_grad().
+        for table in self.engram_tables:
+            table.clear_sparse_gradient()
 
     def state_dict(
         self,
     ) -> Dict[str, Any]:
+        if self.engram_tables:
+            # Keep owner-local Host shards out of the generic DCP conversion.
+            from fsdp_training.checkpoint.dcp_checkpointer import OptimizerState
+
+            return OptimizerState(self.model, self).state_dict()
         # get the flatten state dict for multi-optimizer
         merged: Dict[str, Any] = {}
         for name in self.key_names:
@@ -114,6 +135,12 @@ class MultiOptimizer(Optimizer, Stateful):
         return merged
 
     def load_state_dict(self, state_dict: Dict[str, Any]) -> None:
+        if self.engram_tables:
+            # Restore dense DCP state and owner-local sparse Adam state separately.
+            from fsdp_training.checkpoint.dcp_checkpointer import OptimizerState
+
+            OptimizerState(self.model, self).load_state_dict(state_dict)
+            return
         # Feed the same merged flattened dict to each sub-optimizer; PyTorch will
         # pick out only the entries for parameters that belong to that optimizer.
         for name in self.key_names:
@@ -133,6 +160,21 @@ class MultiOptimizer(Optimizer, Stateful):
 
     def __repr__(self) -> str:
         return self.optimizers_dict.__repr__()
+
+
+def _wrap_host_engram_optimizer(model, tables, optimizer, lr, betas, eps):
+    """Combine the dense optimizer with Turbo's Host Engram optimizer."""
+    from fsdp_turbo.models.deepseek.deepseek_v41.engram.engram_optimizer import ActiveRowAdam
+    from fsdp_turbo.quantization.cache import hook_optimizer_step
+
+    # Dense parameters keep the Training optimizer; Host rows use Turbo's sparse Adam.
+    sparse_optimizer = ActiveRowAdam([table.weight for table in tables], lr=lr, betas=betas, eps=eps)
+    composite = MultiOptimizer(
+        model, {"dense": optimizer, "engram_sparse": sparse_optimizer},
+        key_names=["dense", "engram_sparse"], engram_tables=tables,
+    )
+    hook_optimizer_step(model, optimizer)
+    return composite
 
 
 def _make_param_groups_for_subset(
@@ -246,11 +288,27 @@ def build_optimizer(
     lr_scaling_plan: Optional[List] = None,
     mem_fraction_static: float = 0.8,
 ) -> "torch.optim.Optimizer":
+    # Detect the storage capability without importing Turbo for ordinary models.
+    tables = [module for module in model.modules() if getattr(module, "uses_host_offload", False)]
+    if tables:
+        # Host weights must not enter the dense optimizer because their gradients
+        # are accumulated as active rows outside the ordinary parameter.grad path.
+        if param_groups is None or lr_scaling_plan:
+            decay_param_names = get_parameter_names(model, no_decay_modules, no_decay_params)
+            param_groups = get_param_groups(model, weight_decay, lr, lr_scaling_plan, decay_param_names)
+        sparse_ids = {id(table.weight) for table in tables}
+        param_groups = [
+            {**group, "params": [parameter for parameter in group["params"] if id(parameter) not in sparse_ids]}
+            for group in param_groups
+        ]
+        param_groups = [group for group in param_groups if group["params"]]
+        lr_scaling_plan = None  # Already applied before excluding the Host tables.
+
     # EP-aware routing: for FSDP2+EP, split params into EP and non-EP groups and build two optimizers.
     ps = get_parallel_state()
     if ps.get_ep_group_size() > 1:
         logger.info("Building EP+FSDP2 optimizer")
-        return build_ep_fsdp2_optimizer(
+        optimizer = build_ep_fsdp2_optimizer(
             model,
             lr,
             betas,
@@ -267,6 +325,10 @@ def build_optimizer(
             muon_fallback_param_keywords=muon_fallback_param_keywords,
             mem_fraction_static=mem_fraction_static,
         )
+        if tables:
+            # Only Host Engram models need the sparse MultiOptimizer wrapper.
+            return _wrap_host_engram_optimizer(model, tables, optimizer, lr, betas, eps)
+        return optimizer
     # Other cases remain the same
     if lr_scaling_plan:
         decay_param_names = get_parameter_names(model, no_decay_modules, no_decay_params)
@@ -319,6 +381,9 @@ def build_optimizer(
     else:
         raise ValueError("Only adamw, adamw_swap and muon are supported as optimizers.")
 
+    if tables:
+        # Host Engram tables need a separate sparse optimizer.
+        return _wrap_host_engram_optimizer(model, tables, optim, lr, betas, eps)
     return optim
 
 

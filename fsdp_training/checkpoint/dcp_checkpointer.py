@@ -3,6 +3,7 @@
 import gc
 import os
 from concurrent.futures import Future
+from contextlib import contextmanager
 from typing import Any, Dict, Optional
 import logging
 
@@ -42,6 +43,31 @@ _EXTRA_STATE_FORMAT = "extra_state_rank_{}.pt"
 _EXTRA_STATE_DIR = "extra_state"
 
 
+@contextmanager
+def _without_host_engram_weights(tables):
+    """Exclude owner-local CPU shards from the standard model/optimizer conversion."""
+    saved_weights = []
+    try:
+        # DCP handles dense parameters; Host table weights have their own payload.
+        for table in tables:
+            saved_weights.append((table, table._parameters.pop("weight")))
+        yield
+    finally:
+        # Restore the model's parameter registration even if DCP raises.
+        for table, weight in saved_weights:
+            table.register_parameter("weight", weight)
+
+
+def _engram_table_metadata(table):
+    """Record table layout and hash identity for checkpoint compatibility checks."""
+    return {
+        "logical_num_embeddings": table.logical_num_embeddings,
+        "physical_num_embeddings": table.num_embeddings,
+        "embedding_dim": table.embedding_dim,
+        "hash_fingerprint": getattr(table, "hash_fingerprint", ""),
+    }
+
+
 class ModelState(Stateful):
     """
     A wrapper around a model to make it stateful.
@@ -51,6 +77,11 @@ class ModelState(Stateful):
 
     def __init__(self, model, save_ckpt_dtype: Optional[torch.dtype] = None):
         self.model = model
+        # Discover Host tables from the model so model-only checkpoints work too.
+        self.engram_tables = {
+            f"layer_{table.layer_id}{table._checkpoint_suffix()}": table
+            for table in model.modules() if getattr(table, "uses_host_offload", False)
+        }
 
         # Determine whether this is EP+FSDP2 case
         # If so, we need to restore EP-dim before saving to DCP
@@ -61,11 +92,26 @@ class ModelState(Stateful):
 
     @torch.no_grad()
     def state_dict(self):
-        model_state_dict = get_model_state_dict(model=self.model)
+        if self.engram_tables:
+            # Save dense weights through DCP without exposing owner-local Host shards.
+            with _without_host_engram_weights(self.engram_tables.values()):
+                model_state_dict = get_model_state_dict(model=self.model)
+        else:
+            model_state_dict = get_model_state_dict(model=self.model)
         if self.save_ckpt_dtype is not None:
             for k, v in model_state_dict.items():
                 if isinstance(v, torch.Tensor) and torch.is_floating_point(v):
                     model_state_dict[k] = v.to(self.save_ckpt_dtype)
+        if self.engram_tables:
+            # Store Host weights and their layout separately from dense model state.
+            model_state_dict["engram_tables"] = {
+                key: table.weight.detach().to(self.save_ckpt_dtype)
+                if self.save_ckpt_dtype is not None else table.weight.detach()
+                for key, table in self.engram_tables.items()
+            }
+            model_state_dict["engram_metadata"] = {
+                key: _engram_table_metadata(table) for key, table in self.engram_tables.items()
+            }
         return model_state_dict
 
     @torch.no_grad()
@@ -75,7 +121,26 @@ class ModelState(Stateful):
         need to drop EP-dim when loading from DCP checkpoints
         so that EP-FSDP would not be confused
         """
-        set_model_state_dict(model=self.model, model_state_dict=state_dict)
+        if self.engram_tables:
+            # Validate the table layout before restoring dense and Host weights.
+            model_state_dict = dict(state_dict)
+            table_state = model_state_dict.pop("engram_tables")
+            table_metadata = model_state_dict.pop("engram_metadata")
+            for key, table in self.engram_tables.items():
+                expected = _engram_table_metadata(table)
+                if table_metadata.get(key) != expected:
+                    raise ValueError(
+                        f"Engram checkpoint metadata does not match {key}: {table_metadata.get(key)} != {expected}."
+                    )
+            with _without_host_engram_weights(self.engram_tables.values()):
+                set_model_state_dict(model=self.model, model_state_dict=model_state_dict)
+            # Reconnect Turbo's Host storage after copying each local shard.
+            for key, table in self.engram_tables.items():
+                table.weight.copy_(table_state[key])
+                if table._buffer is not None:
+                    table._register_storage()
+        else:
+            set_model_state_dict(model=self.model, model_state_dict=state_dict)
 
 
 class LoraModelState(ModelState):
@@ -104,7 +169,7 @@ class LoraModelState(ModelState):
             _model_state_dict = super().state_dict()
             self.key_mapping = remove_base_layer_keys(_model_state_dict)
         restore_base_layer_keys(state_dict, self.key_mapping)
-        set_model_state_dict(model=self.model, model_state_dict=state_dict)
+        super().load_state_dict(state_dict)
 
 
 class OptimizerState(Stateful):
@@ -118,35 +183,63 @@ class OptimizerState(Stateful):
     def __init__(self, model, optimizer):
         self.model = model
         self.optimizer = optimizer
+        # Only the composite Host optimizer needs a separate sparse checkpoint.
+        self.engram_tables = tuple(
+            table for table in getattr(optimizer, "engram_tables", ()) if getattr(table, "uses_host_offload", False)
+        )
         # Similar to ModelState, OptimizerState also need to be EP+FSDP2 aware
         self.parallel_state = get_parallel_state()
         self.should_ep_aware = getattr(self.optimizer, "_is_multi_optimizer", False)
 
     def state_dict(self):
-        if self.should_ep_aware:
-            # MultiOptimizer is only used for EP+FSDP2 case for now,
-            # and it knows how to produce a merged, flattened dict already
-            if not self.optimizer._is_multi_optimizer:
-                raise ValueError("EP is enabled but optimizer is not a MultiOptimizer instance")
-            return self.optimizer.state_dict()
+        if self.engram_tables:
+            # Materialize Turbo's lazy Adam moments before DCP builds its schema.
+            sparse_optimizer = self.optimizer.optimizers_dict["engram_sparse"]
+            for table in self.engram_tables:
+                sparse_optimizer.initialize_state(table.weight)
+            # DCP converts dense optimizer state while Host weights are hidden.
+            with _without_host_engram_weights(self.engram_tables):
+                dense_state = OptimizerState(self.model, self.optimizer.optimizers_dict["dense"]).state_dict()
+            suffix = self.engram_tables[0]._checkpoint_suffix()
+            return {
+                "dense": dense_state,
+                "engram_sparse": {f"sparse_adam{suffix}": sparse_optimizer.state_dict()},
+            }
+        else:
+            if self.should_ep_aware:
+                # MultiOptimizer is only used for EP+FSDP2 case for now,
+                # and it knows how to produce a merged, flattened dict already
+                if not self.optimizer._is_multi_optimizer:
+                    raise ValueError("EP is enabled but optimizer is not a MultiOptimizer instance")
+                return self.optimizer.state_dict()
 
-        # Single torch optimizer
-        sd = get_optimizer_state_dict(model=self.model, optimizers=self.optimizer)
-        return sd
+            # Single torch optimizer
+            sd = get_optimizer_state_dict(model=self.model, optimizers=self.optimizer)
+            return sd
 
     def load_state_dict(self, state_dict):
-        optim_state_from_dcp_load = state_dict
-        if self.should_ep_aware:
-            # Delegate to MultiOptimizer (it will split/filter correctly)
-            self.optimizer.load_state_dict(optim_state_from_dcp_load)
-            return
+        if self.engram_tables:
+            # Restore dense optimizer state without treating Host rows as dense parameters.
+            with _without_host_engram_weights(self.engram_tables):
+                OptimizerState(self.model, self.optimizer.optimizers_dict["dense"]).load_state_dict(state_dict["dense"])
+            suffix = self.engram_tables[0]._checkpoint_suffix()
+            # Turbo restores ActiveRowAdam moments in FP32 for BF16 Host weights.
+            self.optimizer.optimizers_dict["engram_sparse"].load_state_dict(
+                state_dict["engram_sparse"][f"sparse_adam{suffix}"]
+            )
+        else:
+            optim_state_from_dcp_load = state_dict
+            if self.should_ep_aware:
+                # Delegate to MultiOptimizer (it will split/filter correctly)
+                self.optimizer.load_state_dict(optim_state_from_dcp_load)
+                return
 
-        # Single torch optimizer
-        set_optimizer_state_dict(
-            model=self.model,
-            optimizers=self.optimizer,
-            optim_state_dict=optim_state_from_dcp_load,
-        )
+            # Single torch optimizer
+            set_optimizer_state_dict(
+                model=self.model,
+                optimizers=self.optimizer,
+                optim_state_dict=optim_state_from_dcp_load,
+            )
 
 
 class DistributedCheckpointer(CheckpointerBase):
@@ -194,8 +287,9 @@ class DistributedCheckpointer(CheckpointerBase):
 
         model_state_cls = LoraModelState if enable_lora else ModelState
         save_state = {"model": model_state_cls(state["model"], save_ckpt_dtype)}
-        if "optimizer" in state:
-            save_state["optimizer"] = OptimizerState(model=state["model"], optimizer=state["optimizer"])  # type: ignore[index]
+        optimizer = state.get("optimizer")
+        if optimizer is not None:
+            save_state["optimizer"] = OptimizerState(model=state["model"], optimizer=optimizer)
 
         if storage_writer is None:
             storage_writer = cls._create_storage_writer(checkpoint_dir)
@@ -293,13 +387,15 @@ class DistributedCheckpointer(CheckpointerBase):
 
         model_state_cls = LoraModelState if enable_lora else ModelState
         load_state = {"model": model_state_cls(state["model"])}
-        if not release and "optimizer" in state:
-            load_state["optimizer"] = OptimizerState(model=state["model"], optimizer=state["optimizer"])  # type: ignore[index]
+        optimizer = state.get("optimizer")
+        if not release and optimizer is not None:
+            load_state["optimizer"] = OptimizerState(model=state["model"], optimizer=optimizer)
 
         if storage_reader is None:
             storage_reader = cls._create_storage_reader(checkpoint_dir)
 
-        if load_rank0_and_broadcast:
+        # Every rank must restore its own Host table shards, even for model-only loads.
+        if load_rank0_and_broadcast and not load_state["model"].engram_tables:
             rank0_load_and_broadcast_dcp_weights(
                 load_state=load_state,
                 storage_reader=storage_reader,
