@@ -31,11 +31,11 @@ compile → PR 流水线 → 云端创建容器 → ci/ci_trigger.sh
 | 类型 | 设备 | 模块 / 模型 | 看护内容 | 用例 |
 | --- | --- | --- | --- | --- |
 | UT | CPU，所有设备组共用 | pytest 示例 | 普通断言、参数化写法示例 | [test_example.py](ut/test_example.py) |
-| ST | A2，单机 8 卡 | Qwen3.5-35B-A3B 微调 | 训练正常完成、平均 step 耗时回归 | [finetune_qwen3_5_35B.sh](st/shell_scripts/finetune_qwen3_5_35B.sh) |
+| ST | A2，单机 8 卡 | Qwen3.5-35B-A3B 微调 | 训练正常完成、日志步数完整 | [finetune_qwen3_5_35B.sh](st/shell_scripts/finetune_qwen3_5_35B.sh) |
 
 当前 UT 只演示用例写法，不代表已覆盖模型或业务功能。A2/A3/A5 的设备专用 UT 均未登记；A3/A5 也尚无 ST 用例，选择这些设备执行 `st` 或 `all` 时，ST 阶段会报错。
 
-ST 当前只启用耗时门禁，loss、显存解析留档，不参与门禁；梯度范数不参与比较。耗时单位为毫秒，按基线的 `warm_up` 剔除预热步后计算平均值：
+ST 临时禁用耗时门禁，仍执行训练、日志解析和步数校验；loss、显存解析留档，不参与门禁，梯度范数不参与比较。恢复耗时门禁时，按基线的 `warm_up` 剔除预热步后计算平均值，耗时单位为毫秒：
 
 ```text
 mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
