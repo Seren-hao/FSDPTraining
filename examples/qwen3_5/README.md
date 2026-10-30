@@ -15,6 +15,8 @@
   - [准备工作](#1-准备工作)
   - [配置参数](#2-配置参数)
   - [启动微调](#3-启动微调)
+  - [LoRA 微调](#4-lora-微调)
+- [推理](#推理)
 
 ## 环境安装
 
@@ -166,3 +168,21 @@ NODE_RANK=0
 ```shell
 bash examples/qwen3_5/finetune_qwen3_5_xxB.sh
 ```
+
+### 4. LoRA 微调
+
+在 [qwen3_5_35B_config.yaml](qwen3_5_35B_config.yaml) 的 `training` 下增加 `lora` 配置，并将 `training.lora.enable` 设为 `true`，即可进行 LoRA 微调。
+
+LoRA 的参数说明、权重保存方式、启动命令、加载预训练 LoRA 权重以及合并到 HF 权重的方法，见 [LoRA 微调文档](../../docs/zh/tasks/lora_finetune.md)。
+
+## 推理
+
+推理统一使用 FSDPTraining 原生入口，不在模型目录中维护单独的推理 YAML、启动脚本或输入数据。
+
+配置参数、Qwen3.5 最小配置、启动命令和输入输出格式示例，见 [原生推理文档](../../docs/zh/tasks/inference.md)。
+
+分布式推理时，视觉塔必须保持复制，不要将 `model.visual` 或
+`model.visual.blocks.{*}` 加入 `parallel.fsdp_plan.apply_modules`。各 rank
+会处理不同样本；如果文本 rank 跳过视觉塔，而图片/视频 rank 进入被 FSDP
+分片的视觉塔，HCCL collective 的顺序和参数尺寸会不一致。当前入口在检测到
+“文本与图片/视频混合输入 + 视觉塔分片”时会直接给出配置错误。

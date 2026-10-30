@@ -6,6 +6,9 @@
 | --- | --- | --- | --- |
 | tests/ut/test_example.py | CPU | 0 | 普通断言与参数化示例 |
 | tests/ut/test_checkpoint_converter.py | CPU | 0 | Checkpoint 转换、分片往返、MTP 恢复与异常保护 |
+| tests/ut/test_config_cli_override.py | CPU | 0 | CLI 点路径覆盖会经过 schema 校验并正确合并 |
+| tests/ut/test_lora_merge.py | CPU | 0 | LoRA 合并公式、目标层校验、资源复制与非空输出保护 |
+| tests/ut/test_inference_modalities.py | CPU | 0 | 混合模态分布式推理与视觉塔分片组合的配置保护 |
 
 ## ST
 

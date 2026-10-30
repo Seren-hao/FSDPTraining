@@ -593,11 +593,10 @@ class ConfigManager:
                         # Try to auto-convert type
                         value = self._parse_string_value(value_str)
 
-                        # Process nested fields
-                        if '.' in key:
-                            self._set_nested_value(cli_args, key, value)
-                        else:
-                            cli_args[key] = value
+                        # Keep dotted paths flat through validation. They are
+                        # expanded only while merging, after the full field
+                        # name has been checked against the argument schema.
+                        cli_args[key] = value
 
         return cli_args
 
