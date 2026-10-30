@@ -208,13 +208,6 @@ class FeaturesApplier:
         chunk_layer.finalize_chunk_layer_modules(model, swap_cache=swap_cache)
 
     def apply_chunkloss(self, model):
-        # DeepSeek-V4.1's Turbo ParallelHead expects shift_labels and returns
-        # (logits, loss), so its hook installs ChunkedLMHead instead of using
-        # the generic nn.Linear.forward replacement.
-        apply_chunkloss = getattr(model, "_fsdp_training_apply_chunkloss", None)
-        if callable(apply_chunkloss):
-            apply_chunkloss(self.config)
-            return
         plan = self.config.chunkloss_plan
         if self.config.enable_chunk_loss:
             setattr(model, "enable_chunk_loss", True)

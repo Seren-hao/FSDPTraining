@@ -47,6 +47,26 @@ class ParallelApplier:
             self.config.fsdp_plan.apply_modules = [x for x in self.config.fsdp_plan.apply_modules if x not in self.config.ep_plan.apply_efsdp_modules]
         return model
 
+    def prepare_host_engram_tables(self, model):
+        """Materialize Turbo's Host tables outside ordinary FSDP ownership."""
+        for name, module in model.named_modules():
+            if not getattr(module, "uses_host_offload", False):
+                continue
+            if self.parallel_state.fully_shard_parallel_size == 1:
+                raise ValueError(
+                    "Host Engram requires fully_shard_parallel_size > 1; DDP moves the entire model to device."
+                )
+            # Reuse Turbo's storage methods with Training's meshes. Turbo's
+            # pre_fsdp_hook expects an edp_efsdp accessor; Training exposes the
+            # same replica domain through get_ehsdp_device_mesh instead.
+            module.shard_(self.parallel_state.get_ep_device_mesh())
+            module.wire_replica_mesh(self.parallel_state.get_ehsdp_device_mesh())
+            # CPU owner-local weights must not be moved or sharded by their
+            # parent block's FSDP wrapper. Engram projections remain managed.
+            if name not in self.config.fsdp_plan.ignored_modules:
+                self.config.fsdp_plan.ignored_modules.append(name)
+        return model
+
     def set_modules_to_prefetch(self, model):
         if self.config.fsdp_plan.num_to_forward_prefetch > 0 or self.config.fsdp_plan.num_to_backward_prefetch > 0:
             ep_plan = self.config.ep_plan if self.config.expert_parallel_size > 1 and self.config.ep_plan.apply_modules else None
@@ -78,13 +98,14 @@ class ParallelApplier:
 
     def __call__(self, model):
         # Apply configuration-based parallel strategies
-        # Order matters: TP -> EP -> Recompute -> FSDP
+        # Order matters: TP -> EP -> Host storage -> FSDP
 
         # must set before fully_shard, inplace operation
         self.apply_quantization_modules(model=model)
 
         model = self.apply_tp_modules(model=model)
         model = self.apply_ep_modules(model=model)
+        model = self.prepare_host_engram_tables(model=model)
         model = self.apply_fsdp_modules(model=model, training_config=self.training_config)
         model = self.set_modules_to_prefetch(model=model)
         return model

@@ -22,8 +22,6 @@ from fsdp_training.params.model_args import ModelArguments
 from fsdp_training.utils.dtype import get_dtype
 from fsdp_training.utils.register import model_register
 
-from .training_adapter import configure_training_hooks
-
 from fsdp_turbo.models.deepseek.deepseek_v41.adapter import (
     DeepseekV41ForCausalLMAdapter,
     build_deepseek_v41_model,
@@ -114,6 +112,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_fused_compressor=getattr(config, "use_fused_compressor", False),
             use_fused_mhc=getattr(config, "use_fused_mhc", False),
             use_triton_inplace_rope=getattr(config, "use_triton_inplace_rope", False),
+            use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_fused_vision_flash_attn=getattr(config, "use_fused_vision_flash_attn", False),
             use_fused_engram=getattr(config, "use_fused_engram", False),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
@@ -153,7 +152,6 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
         # The data pipeline reuses the prepared tokenizer; the adapter already
         # keeps the final model_args as ``self.model_args``.
         model.tokenizer = tokenizer
-        configure_training_hooks(model)
         return model
 
     @classmethod
