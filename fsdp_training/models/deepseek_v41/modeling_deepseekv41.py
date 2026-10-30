@@ -17,6 +17,7 @@ import torch
 from transformers import PreTrainedTokenizerFast
 
 from fsdp_training.log import print_rank
+from fsdp_training.distributed.parallel_state import get_parallel_state, is_parallel_state_initialized
 from fsdp_training.models.base_model import BaseModel
 from fsdp_training.params.model_args import ModelArguments
 from fsdp_training.utils.dtype import get_dtype
@@ -117,6 +118,13 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_fused_engram=getattr(config, "use_fused_engram", False),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
         )
+
+        if is_parallel_state_initialized():
+            parallel_state = get_parallel_state()
+            if parallel_state.get_kvallgather_group_size() > 1:
+                # Turbo owns DeepSeek attention and CP loss. Bind its native
+                # KV-AllGather group before FSDP wraps the model.
+                model.set_context_parallel_group(parallel_state.get_kvallgather_group())
         configured_dtype = getattr(config, "dtype", None)
         if isinstance(configured_dtype, str):
             configured_dtype = configured_dtype.strip().lower()

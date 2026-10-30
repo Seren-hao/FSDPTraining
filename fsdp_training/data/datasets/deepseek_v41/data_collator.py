@@ -1,6 +1,12 @@
 """DeepSeek-V4.1 multimodal collator backed by FSDPTurbo."""
 
+import math
+
+import torch
+import torch.nn.functional as F
+
 from fsdp_training.data.datasets.lf.data_collator import _register_data_collator
+from fsdp_training.distributed.parallel_state import get_parallel_state, is_parallel_state_initialized
 
 
 class DataCollatorForDeepSeekV41:
@@ -36,6 +42,10 @@ class DataCollatorForDeepSeekV41:
         )
         self.ignore_pad_token_for_loss = ignore_pad_token_for_loss
         self.pad_token_id = getattr(processor.tokenizer, "pad_token_id", None)
+        self.max_seq_length = max_seq_length
+        self.model_args = processor.model_args
+        # Capture only the CP size here; DataLoader workers must not use distributed collectives.
+        self.cp_size = get_parallel_state().get_kvallgather_group_size() if is_parallel_state_initialized() else 1
 
     def __call__(self, features):
         from fsdp_turbo.training.dataloader import _render_multimodal_record
@@ -50,6 +60,44 @@ class DataCollatorForDeepSeekV41:
             for feature in features
         ]
         batch = self.data_collator(features)
+        if self.cp_size > 1:
+            from fsdp_turbo.models.deepseek.deepseek_v41.context_parallel import validate_sequence_length
+
+            layout = batch.get("sfa_layout", "BSND")
+            if isinstance(layout, (list, tuple)) and len(layout) == 1:
+                layout = layout[0]
+            if layout != "BSND" or batch.get("actual_seq_len") is not None:
+                raise ValueError("DeepSeek-V4.1 CP requires unpacked BSND batches.")
+            # Turbo fuses full image batches before splitting hidden states across CP ranks.
+            if batch.get("images") is None or batch.get("token_types") is None:
+                raise ValueError("DeepSeek-V4.1 CP requires complete Turbo processor batches with images and token_types.")
+            input_ids = batch["input_ids"]
+            attention_mask = batch["attention_mask"]
+            if attention_mask.shape != input_ids.shape or not torch.all(
+                (attention_mask == 0) | (attention_mask == 1)
+            ).item():
+                raise ValueError("DeepSeek-V4.1 CP requires a binary attention_mask matching input_ids.")
+            if torch.any(~attention_mask[:, :-1].bool() & attention_mask[:, 1:].bool()).item():
+                raise ValueError("DeepSeek-V4.1 CP supports right padding only.")
+
+            ratios = (ratio for ratio in self.model_args.compress_ratios[: self.model_args.n_layers] if ratio > 1)
+            alignment = self.cp_size * math.lcm(1, *ratios)
+            length = input_ids.shape[1]
+            padded_length = ((length + alignment - 1) // alignment) * alignment
+            if self.max_seq_length is not None and padded_length > self.max_seq_length:
+                raise ValueError("DeepSeek-V4.1 CP padding exceeds data cutoff_len.")
+            validate_sequence_length(padded_length, self.cp_size, self.model_args)
+
+            padding = padded_length - length
+            pad_token_id = self.pad_token_id
+            if pad_token_id is None:
+                pad_token_id = self.data_collator.processor.tokenizer.eos_token_id
+            batch["input_ids"] = F.pad(input_ids, (0, padding), value=pad_token_id)
+            batch["attention_mask"] = F.pad(attention_mask, (0, padding), value=0)
+            batch["token_types"] = F.pad(batch["token_types"], (0, padding), value=-1)
+            batch["labels"] = F.pad(
+                batch["labels"].masked_fill(~attention_mask.bool(), -100), (0, padding), value=-100
+            )
         if not self.ignore_pad_token_for_loss and self.pad_token_id is not None:
             padding_positions = (batch["input_ids"] == self.pad_token_id) & (batch["attention_mask"] == 0)
             batch["labels"][padding_positions] = self.pad_token_id
