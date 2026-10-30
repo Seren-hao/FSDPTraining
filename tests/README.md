@@ -1,52 +1,76 @@
 # FSDPTraining 测试用例贡献指南
 
-测试分为 UT（单元测试）和 ST（系统测试）。UT 使用 pytest 检查独立功能；ST 执行真实训练，再解析日志并与设备基线比较。用例统一登记在 [test_cases.yaml](test_cases.yaml)，新增用例时需同步更新本文的门禁看护列表。
+UT（单元测试）用 pytest 检查独立功能。
+ST（系统测试）运行真实训练，再解析日志并检查步数是否完整。
 
-## 一、CI 执行流程
+用例直接登记在 [UT、ST 用例表](TEST_CASES.md)。
+新增、删除或改名时，要一起修改用例表。
 
-在 PR 中通过 `compile` 触发 PR 流水线，流水线流程由 [pr-pipeline-mindspeed-FSDPTraning.yml](../.gitcode/workflows/pr-pipeline-mindspeed-FSDPTraning.yml) 决定。
+## 一、CI 怎么运行
 
-[ci/build_ci_envs.sh](../ci/build_ci_envs.sh) 是 CI **镜像构建入口**，转发到 Docker 构建脚本。云端服务器根据流水线配置使用镜像创建容器，将代码放在 `${WORKSPACE}/CODE`，容器内通过 [ci/ci_trigger.sh](../ci/ci_trigger.sh) 启动测试：
+CI 镜像由 [ci/build_ci_envs.sh](../ci/build_ci_envs.sh) 提前构建。
+PR 流水线使用这个镜像创建容器，运行检查和测试。
+
+在 PR 中评论 `compile` 触发流水线。
+阶段顺序见 [流水线配置](../.gitcode/workflows/pr-pipeline-mindspeed-FSDPTraning.yml)：
+
+```text
+stage1 only_doc → stage2 CodeCheck → stage3 UT-ST → 后处理 query_pipeline
+```
+
+1. **only_doc**：在 CPU 阶段检查变更，统一决定是否运行 UT/ST。
+   只有文档、图片等变更时，跳过测试，不申请 NPU 服务器资源。
+   修改 `tests/TEST_CASES.md` 或无法确认变更结果时，执行测试。具体范围以流水线过滤规则为准。
+2. **CodeCheck**：运行 pre-commit、SCA 和 AntiPoison。独立 CPU 任务 `UT/ST case table check` 检查用例表与文件是否一致，纯文档变更也会执行这个任务。CI 的 pre-commit 不再重复检查清单，本地提交时仍检查。
+3. **UT-ST**：创建 NPU 容器，检出代码，运行下面的命令。先跑 UT，成功后再跑 ST；任一步失败，任务失败。
+4. **query_pipeline**：查询流水线结果，回写 PR 状态。
 
 ```bash
-bash "${WORKSPACE}/CODE/ci/ci_trigger.sh" "${WORKSPACE}" "${branch}" all
+bash "${ATOMGIT_WORKSPACE}/CODE/ci/ci_trigger.sh" "${ATOMGIT_WORKSPACE}" main all
 ```
 
-```text
-compile → PR 流水线 → 云端创建容器 → ci/ci_trigger.sh
-        → tests/run_tests.py → UT → ST 训练 → 日志解析与基线比较
+[ci_trigger.sh](../ci/ci_trigger.sh) 加载 CANN、激活 `ci_main` 环境，
+复制 `FSDPTurbo/fsdp_turbo`，安装 `.[test]` 依赖，再调用 [run_tests.py](run_tests.py)。
+设置Triton 缓存路径为 `/home/ci_resource/triton_cache/`。
+参数 `all` 表示先 UT 后 ST，`ut` 或 `st` 表示只跑对应测试。
+测试入口不再按变更文件跳过。
+CI 将 CPU 检查通过的提交号传给测试入口；提交号一致且测试目录未修改时，只读取清单，不再扫描文件。
+提交号缺失、不一致或测试目录有改动时，重新完整检查。直接运行入口默认完整检查。
+
+当前 CI 使用 **Ascend 910B3（A2），单机 8 卡 NPU**。
+UT、ST 在同一个容器里依次运行，均可使用 CPU 和全部 8 卡 NPU。
+需要多卡的 UT 由用例自己启动分布式进程，设备分配和容器回收由云端负责。
+
+当前 CI 没有 A3、A5 资源。在表格里填写 A3、A5，不会增加对应设备。
+当前也没有登记 A3、A5 的 ST 和基线；在这些设备上跑 `st` 或 `all` 会报错。
+
+## 二、怎么维护用例表
+
+```mermaid
+flowchart TD
+    A[新增、删除或改名测试文件] --> B[修改用例表中对应的 UT 或 ST 行]
+    B --> C[运行清单检查]
+    C --> D{检查通过？}
+    D -->|否| E[按报错修改表格或文件]
+    E --> C
+    D -->|是| F[运行测试，通过后提交]
 ```
 
-执行过程如下：
+[用例表](TEST_CASES.md)每行填写：文件路径、运行设备、NPU 卡数、测试内容。
+只在已登记的 UT 文件里新增测试函数，不用改表。
 
-1. Shell 加载 CANN，激活镜像内的 `ci_${branch}` Conda 环境，安装 `.[test]` 依赖并准备 Triton 缓存。
-2. Shell 比较 `origin/${branch}` 与 `HEAD`，将变更路径写入 `${WORKSPACE}/modify.txt`，传给 [run_tests.py](run_tests.py)。只有变更列表非空且全部为文档或图片时跳过测试；列表缺失、为空、不可读或生成失败时继续测试。
-3. Python 识别 A2/A3/A5 设备并读取清单。UT 合并 `cpu` 与当前设备组的目标；ST 仅执行当前设备组登记的用例。NPU 不可用或型号未知时失败。
-4. `all` 先执行 UT，成功后再执行 ST；任一阶段失败，门禁失败。也可将第三个参数改为 `ut` 或 `st`，只运行对应阶段。
+在仓库根目录运行清单检查：
 
-云端约定 UT 提供 CPU 与 4 张 NPU，ST 提供 CPU 与 8 张 NPU；设备分配和容器回收由云端管理。普通 UT 使用 pytest 运行，需要多卡的 UT 在用例内部启动分布式任务。
-
-## 二、CI 门禁看护列表
-
-| 类型 | 设备 | 模块 / 模型 | 看护内容 | 用例 |
-| --- | --- | --- | --- | --- |
-| UT | CPU，所有设备组共用 | pytest 示例 | 普通断言、参数化写法示例 | [test_example.py](ut/test_example.py) |
-| ST | A2，单机 8 卡 | Qwen3.5-35B-A3B 微调 | 训练正常完成、日志步数完整 | [finetune_qwen3_5_35B.sh](st/shell_scripts/finetune_qwen3_5_35B.sh) |
-
-当前 UT 只演示用例写法，不代表已覆盖模型或业务功能。A2/A3/A5 的设备专用 UT 均未登记；A3/A5 也尚无 ST 用例，选择这些设备执行 `st` 或 `all` 时，ST 阶段会报错。
-
-ST 临时禁用耗时门禁，仍执行训练、日志解析和步数校验；loss、显存解析留档，不参与门禁，梯度范数不参与比较。恢复耗时门禁时，按基线的 `warm_up` 剔除预热步后计算平均值，耗时单位为毫秒：
-
-```text
-mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
+```bash
+python tests/run_tests.py --check-cases
 ```
 
-## 三、如何添加用例
+清单与文件不一致时，统一测试入口会报错停止。
 
-### 3.1 添加 UT
+## 三、怎么添加 UT
 
-1. 在 `ut/` 下新增 `test_<功能>.py`，测试函数命名为 `test_<行为>`。用例较多时按功能分目录，保持层级简短。
-2. 编写聚焦的断言；多组输入可使用 pytest 参数化。可参考下面的最小示例：
+1. 在 `ut/` 下新增 `test_<功能>.py`，测试函数命名为 `test_<行为>`。用例多时按功能分目录。
+2. 编写断言。多组输入可以用 pytest 参数化，例如：
 
    ```python
    import pytest
@@ -56,35 +80,27 @@ mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
        assert sum(values) == expected
    ```
 
-3. 在 `test_cases.yaml` 的 `ut.cpu` 中登记通用 CPU 用例；依赖特定 NPU 的用例只登记到 `ut.a2`、`ut.a3` 或 `ut.a5`。支持文件、目录和 `文件::测试函数`，同一目标可登记到多个设备组，执行前会去重。例如：
+3. 在用例表的 UT 表中添加一行。每个文件只登记一次，不要填写目录或 `::` 单函数路径。例如：
 
-   ```yaml
-   ut:
-     cpu:
-       - tests/ut/test_example.py
-     a2:
-       - tests/ut/test_npu_feature.py
-     a3: []
-     a5: []
+   ```markdown
+   | tests/ut/test_feature.py | CPU | 0 | 功能验证 |
+   | tests/ut/test_npu_feature.py | A2, A3 | 8 | 八卡功能验证 |
    ```
 
-   上面的 NPU 文件名仅为登记示例，新增真实文件后再加入清单。
-
-4. 在仓库根目录运行本地 UT，并更新门禁看护列表：
+4. 执行 `python tests/run_tests.py --check-cases`。
+5. 在依赖齐全的环境运行 UT：
 
    ```bash
    python -m pytest tests/ut -q
-   # 也可只运行一个文件或测试函数。
+   # 也可以只跑一个文件里的一个函数。
    python -m pytest tests/ut/test_example.py::test_sorted_values -q
    ```
 
-直接运行当前 CPU UT 不需要 NPU；CI 测试入口除纯文档/图片跳过外仍会检查 NPU。
+## 四、怎么添加 ST
 
-### 3.2 添加 ST
-
-1. 在 `st/shell_scripts/` 新增 `<用例名>.sh`，命名建议使用任务类型和模型名，如 `finetune_qwen3_5_35B.sh`。脚本负责环境变量和单机 8 卡 `torchrun`，保留训练退出码，不自行重定向日志。
-2. 在 `st/run_configs/<用例名>/` 放置配置，由脚本引用。固定随机种子、关闭数据 shuffle，使用适当的减层或短步数配置；设置 `log_interval: 1`，使 `train_iters` 与基线步数一致。
-3. 在目标设备验证训练，准备 `st/baseline_results/<设备>/<用例名>.json`。脚本名和基线名必须对应；不同设备分别准备基线，不跨设备复用。例如：
+1. 在 `st/shell_scripts/` 新增 `<用例名>.sh`。脚本负责环境变量和单机 8 卡 `torchrun`，保留训练退出码，不自行重定向日志。
+2. 在 `st/run_configs/<用例名>/` 放配置，由脚本引用。固定随机种子，关闭数据 shuffle；可减少层数和训练步数。设置 `log_interval: 1`，训练步数要与基线一致。
+3. 在目标设备验证训练，准备 `st/baseline_results/<设备>/<用例名>.json`。设备目录用小写，如 `a2`。不同设备分别准备基线，文件名与脚本名对应。例如：
 
    ```json
    {
@@ -93,18 +109,37 @@ mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
    }
    ```
 
-   `time` 是逐步耗时，必须为有限正数；`warm_up` 是预热步数，必须小于总步数，省略时默认为 2。可保留 `loss`、`memo info` 字段，供手动比较使用。
+   `time` 是逐步耗时，单位为毫秒，必须是有限正数。
+   `warm_up` 是跳过的预热步数，必须小于总步数；不填时默认为 2。
+   可以保留 `loss`、`memo info` 字段，供手动比较。
 
-4. 将用例名登记到 `test_cases.yaml` 的 `st.a2`、`st.a3` 或 `st.a5`，不带路径和 `.sh` 后缀；同步更新门禁看护列表及资源说明。
-5. 在已准备好 CANN、Conda、依赖和资源的环境中，从仓库根目录运行完整 ST：
+4. 在用例表的 ST 表中添加一行。每个设备都要有对应基线。例如：
+
+   ```markdown
+   | tests/st/shell_scripts/finetune_qwen3_5_35B.sh | A2 | 8 | 微调完成与耗时回归 |
+   ```
+
+5. 执行 `python tests/run_tests.py --check-cases`。脚本、表格和设备基线必须对应，不再使用的文件应删除。
+6. 准备好 CANN、环境依赖和 8 卡资源后，在仓库根目录运行：
 
    ```bash
    bash tests/st/st_run.sh a2 finetune_qwen3_5_35B
    ```
 
-[st_run.sh](st/st_run.sh) 依次校验基线、执行训练、解析日志并调用 pytest 比较耗时。日志保存在 `st/run_logs/<设备>/<用例名>.log`，解析结果保存在 `st/run_jsons/<设备>/<用例名>.json`，同名产物在下次运行时覆盖。
+[st_run.sh](st/st_run.sh) 先校验基线，再训练、解析日志并检查步数。耗时比较暂时跳过。
+日志保存在 `st/run_logs/<设备>/<用例名>.log`，结果保存在 `st/run_jsons/<设备>/<用例名>.json`。
+下次运行会覆盖同名产物。
 
-已有训练日志时，可以单独执行比较，无需重新训练：
+ST 临时禁用耗时门禁，仍执行训练、日志解析和步数校验。
+恢复耗时门禁时，跳过预热步后，实际平均耗时不能超过基线的 1.05 倍：
+
+```text
+mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
+```
+
+loss、显存只留档，梯度范数不参与比较。
+
+已有训练日志时，可以单独解析并校验步数，不用重新训练；当前 `test_time` 会跳过耗时比较：
 
 ```bash
 python -m pytest -x -s tests/st/test_ci_st.py::TestCIST::test_time \
@@ -113,12 +148,7 @@ python -m pytest -x -s tests/st/test_ci_st.py::TestCIST::test_time \
     --generate-json tests/st/run_jsons/a2/finetune_qwen3_5_35B.json
 ```
 
-需先确保输出 JSON 的父目录存在。手动比较 loss 或显存时，分别将 `test_time` 换为 `test_loss` 或 `test_allocated_memory`；默认容差分别为逐步 loss 相对误差 1%、按 rank 对齐的 allocated/max allocated 显存增幅 10%，启用的指标必须完整。这不会改变 CI 默认只比较耗时的行为。
-
-## 四、简单开发原则
-
-- 一个用例聚焦一个功能或明确的特性组合，使用有实际含义的断言，保持运行时间可控。
-- CPU UT 不依赖 NPU、真实权重或数据集；硬件相关用例单独登记，避免混入通用 CPU 目标。
-- ST 优先复用已有权重和数据，控制资源规模，保证训练配置、日志与设备基线对应；基线变更应说明来源和原因。
-- 在用例或配置中写清资源路径。当前 ST 使用 `/home/ci_resource/models/Qwen3.5-35B-A3B` 和 `/home/ci_resource/data/qwen2.5vl/mllm_format_llava_instruct_data.json`，并依赖数据描述中引用的 `/data` 资源，由云端挂载，不自动下载。
-- 日志、解析结果和缓存不提交到仓库；修改用例时同步维护清单和本文的看护列表。
+先创建输出 JSON 的父目录。
+手动比较 loss 或显存时，将 `test_time` 换成 `test_loss` 或 `test_allocated_memory`。
+默认容差分别为逐步 loss 相对误差 1%、按 rank 对齐的 allocated/max allocated 显存增幅 10%。
+比较的指标必须完整；手动比较不会改变 CI 当前禁用耗时门禁的行为。

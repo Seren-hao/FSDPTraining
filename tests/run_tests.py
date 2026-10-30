@@ -7,39 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+from case_registry import load_cases, read_case_tables
 
 ROOT = Path(__file__).resolve().parent.parent
-DOC_IMAGE_SUFFIXES = {
-    ".md",
-    ".rst",
-    ".pdf",
-    ".doc",
-    ".docx",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".svg",
-    ".webp",
-    ".bmp",
-    ".ico",
-}
-
-
-def skip_ci(modify_file):
-    """Only a known, non-empty list of documentation/images can skip tests."""
-    try:
-        files = [line.strip() for line in modify_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, UnicodeError) as error:
-        print(f"[CI] Cannot read changed files; run tests: {error}", flush=True)
-        return False
-    print(f"[CI] Changed files: {files}", flush=True)
-    return bool(files) and all(Path(file).suffix.lower() in DOC_IMAGE_SUFFIXES for file in files)
 
 
 def get_npu_model():
-    # Keep this import after the documentation-only skip decision.
     import torch_npu
 
     if not torch_npu.npu.is_available():
@@ -56,60 +29,100 @@ def get_npu_model():
     raise RuntimeError(f"Unsupported NPU model: {name}")
 
 
-def load_cases():
-    cases = yaml.safe_load((ROOT / "tests/test_cases.yaml").read_text(encoding="utf-8"))
-    if not isinstance(cases, dict) or set(cases) != {"ut", "st"}:
-        raise ValueError("test_cases.yaml must contain ut and st mappings")
-    for kind, groups in cases.items():
-        allowed = {"cpu", "a2", "a3", "a5"} if kind == "ut" else {"a2", "a3", "a5"}
-        if not isinstance(groups, dict) or set(groups) - allowed:
-            raise ValueError(f"Invalid device groups for {kind}")
-        for targets in groups.values():
-            if not isinstance(targets, list) or not all(
-                isinstance(target, str) and target.strip() for target in targets
-            ):
-                raise ValueError(f"{kind} targets must be a list of non-empty strings")
-    return cases
-
-
 def run_command(command):
     print(f"[CI] Run: {shlex.join(command)}", flush=True)
     return subprocess.run(command, cwd=ROOT, check=False).returncode
 
 
 def run_ut(cases, model):
-    targets = list(dict.fromkeys(cases["ut"].get("cpu", []) + cases["ut"].get(model, [])))
+    selected = [case for case in cases["ut"] if "cpu" in case["devices"] or model in case["devices"]]
+    targets = [case["path"] for case in selected]
     if not targets:
         raise ValueError(f"No UT cases for {model}")
+    required = max(case["cards"] for case in selected)
+    if required:
+        import torch_npu
+
+        available = torch_npu.npu.device_count()
+        if available < required:
+            raise ValueError(f"UT requires {required} NPU cards, only {available} visible")
     return run_command([sys.executable, "-m", "pytest", "-x", *targets])
 
 
 def run_st(cases, model):
-    targets = list(dict.fromkeys(cases["st"].get(model, [])))
+    selected = [case for case in cases["st"] if model in case["devices"]]
+    targets = [Path(case["path"]).stem for case in selected]
     if not targets:
         raise ValueError(f"No ST cases/baselines registered for {model}")
+    import torch_npu
+
+    available = torch_npu.npu.device_count()
+    if available < 8:
+        raise ValueError(f"ST requires 8 NPU cards, only {available} visible")
     return run_command(["bash", str(ROOT / "tests/st/st_run.sh"), model, *targets])
+
+
+def cases_already_checked(revision):
+    """Reuse the earlier CI check only for the same commit and clean test files."""
+    if not revision:
+        return False
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--", "tests"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return (
+        head.returncode == 0
+        and status.returncode == 0
+        and head.stdout.strip() == revision
+        and not status.stdout.strip()
+    )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--type", required=True, choices=("ut", "st", "all"))
-    parser.add_argument("--modify-file", type=Path, default=ROOT.parent / "modify.txt")
+    parser.add_argument("--type", choices=("ut", "st", "all"))
+    parser.add_argument(
+        "--check-cases", action="store_true", help="Check the UT/ST tables against files without importing NPU or tests"
+    )
+    parser.add_argument(
+        "--validated-revision", help="Commit already checked by the CPU CI job; mismatches trigger a full check"
+    )
     args = parser.parse_args(argv)
-    if skip_ci(args.modify_file):
-        print("[CI] Documentation/images only; skip UT and ST", flush=True)
-        return 0
+    if not args.type and not args.check_cases:
+        parser.error("provide --type or --check-cases")
     try:
+        # Check-only mode ends here, without detecting NPU or running tests.
+        if args.check_cases:
+            load_cases(ROOT)
+            print("[CI] UT/ST tables match test files and device baselines", flush=True)
+            return 0
+
+        # Prepare the case list before running tests.
+        if cases_already_checked(args.validated_revision):
+            cases = read_case_tables(ROOT)
+            print("[CI] Reuse the CPU case check for this revision; read tables only", flush=True)
+        else:
+            cases = load_cases(ROOT)
+
         model = get_npu_model()
-        cases = load_cases()
-        if args.type in ("ut", "all"):
-            code = run_ut(cases, model)
-            if code:
-                return code
-        if args.type in ("st", "all"):
+        if args.type == "ut":
+            return run_ut(cases, model)
+        if args.type == "st":
             return run_st(cases, model)
-        return 0
-    except (ImportError, OSError, RuntimeError, ValueError, yaml.YAMLError) as error:
+
+        # --type all: run ST only after UT succeeds.
+        ut_exit_code = run_ut(cases, model)
+        if ut_exit_code != 0:
+            return ut_exit_code
+        return run_st(cases, model)
+    except (ImportError, OSError, RuntimeError, ValueError, SyntaxError) as error:
         print(f"[CI] ERROR: {error}", flush=True)
         return 1
 

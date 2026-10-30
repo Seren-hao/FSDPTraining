@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-if [[ $# -ne 3 || ! "$3" =~ ^(ut|st|all)$ ]]; then
-    echo "Usage: $0 WORKSPACE branch {ut|st|all}" >&2
+if [[ $# -lt 3 || $# -gt 4 || ! "$3" =~ ^(ut|st|all)$ ]]; then
+    echo "Usage: $0 WORKSPACE branch {ut|st|all} [validated-revision]" >&2
     exit 2
 fi
 WORKSPACE="$1"
@@ -14,16 +14,6 @@ source /usr/local/Ascend/cann/set_env.sh
 source /opt/conda/etc/profile.d/conda.sh
 conda activate "ci_${branch}"
 cd "${WORKSPACE}/CODE"
-
-# 保留重命名的旧、新路径。
-# 失败时清空列表并继续测试，避免误跳过或读取旧结果。
-if ! git -c core.quotePath=false diff-tree -r --name-only --no-commit-id --no-renames \
-    "origin/${branch}" HEAD > "${WORKSPACE}/modify.txt"; then
-    echo "[CI] Cannot generate modify.txt; run tests without change filtering."
-    : > "${WORKSPACE}/modify.txt"
-fi
-echo "[CI] modify.txt:"
-cat "${WORKSPACE}/modify.txt"
 
 # pip 源写入全局配置。
 cat > /etc/pip.conf <<'EOF'
@@ -48,4 +38,8 @@ npu-smi info
 export TRITON_CACHE_DIR="/home/ci_resource/triton_cache/"
 mkdir -p "$TRITON_CACHE_DIR"
 echo "[CI] TRITON_CACHE_DIR: $TRITON_CACHE_DIR"
-exec python tests/run_tests.py --type "$type" --modify-file "${WORKSPACE}/modify.txt"
+case_check_args=()
+if [[ -n "${4:-}" ]]; then
+    case_check_args=(--validated-revision "$4")
+fi
+exec python tests/run_tests.py --type "$type" "${case_check_args[@]}"

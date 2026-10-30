@@ -60,6 +60,13 @@ repos:
   # -------------------------- Gitleaks 本地离线二进制扫描 --------------------------
   - repo: local
     hooks:
+      - id: ut-case-registry
+        name: UT/ST case table check
+        entry: python tests/run_tests.py --check-cases
+        language: python
+        language_version: python3.11
+        pass_filenames: false
+        always_run: true
       - id: gitleaks-offline-scan
         name: Gitleaks Secret Scan(Local Binary)
         entry: ./gitleaks
