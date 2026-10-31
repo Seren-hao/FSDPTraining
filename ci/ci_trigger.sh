@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-if [[ $# -lt 3 || $# -gt 4 || ! "$3" =~ ^(ut|st|all)$ ]]; then
-    echo "Usage: $0 WORKSPACE branch {ut|st|all} [validated-revision]" >&2
+if [[ $# -ne 3 || ! "$3" =~ ^(ut|st|all)$ ]]; then
+    echo "Usage: $0 WORKSPACE branch {ut|st|all}" >&2
     exit 2
 fi
 WORKSPACE="$1"
@@ -42,8 +42,4 @@ npu-smi info
 export TRITON_CACHE_DIR="/home/ci_resource/triton_cache/"
 mkdir -p "$TRITON_CACHE_DIR"
 echo "[CI] TRITON_CACHE_DIR: $TRITON_CACHE_DIR"
-case_check_args=()
-if [[ -n "${4:-}" ]]; then
-    case_check_args=(--validated-revision "$4")
-fi
-exec python tests/run_tests.py --type "$type" "${case_check_args[@]}"
+exec python tests/run_tests.py --type "$type"

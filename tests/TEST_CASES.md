@@ -1,5 +1,8 @@
 # UT、ST 用例表
 
+CI 不读取或校验本表；实际执行范围由 `tests/ut/` 中 pytest 收集到的用例和
+`tests/st/shell_scripts/` 下的 `*.sh` 脚本决定。
+
 ## UT
 
 | 文件 | 运行设备 | NPU 卡数 | 测试内容 |

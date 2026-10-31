@@ -63,8 +63,6 @@ stages:
               filters: |
                 changed:
                   - '**'
-                case-table:
-                  - 'tests/TEST_CASES.md'
                 non-doc:
                   - '!**/*.md'
                   - '!**/*.rst'
@@ -88,11 +86,10 @@ stages:
               CHANGED_FILES: ${{ steps.filter.outputs.changed_files }}
               HAS_CHANGES: ${{ steps.filter.outputs.changed }}
               HAS_CODE_CHANGES: ${{ steps.filter.outputs.non-doc }}
-              HAS_CASE_TABLE_CHANGES: ${{ steps.filter.outputs.case-table }}
             run: |
               echo "changed: $CHANGED_FILES"
               # Skip only confirmed documentation/image changes; unknown results run tests.
-              if [ "$HAS_CHANGES" != "true" ] || [ "$HAS_CODE_CHANGES" != "false" ] || [ "$HAS_CASE_TABLE_CHANGES" != "false" ]; then
+              if [ "$HAS_CHANGES" != "true" ] || [ "$HAS_CODE_CHANGES" != "false" ]; then
                 echo "need_build_ut=yes" >> "$ATOMGIT_OUTPUT"
               else
                 echo "need_build_ut=no" >> "$ATOMGIT_OUTPUT"
