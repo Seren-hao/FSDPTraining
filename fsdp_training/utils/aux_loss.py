@@ -213,8 +213,8 @@ def _load_balancing_loss_func_global(
 
     if torch.is_grad_enabled() and not all(layer_gate.requires_grad for layer_gate in gate_logits):
         raise RuntimeError(
-            "Global router aux loss requires captured router logits with an autograd graph. "
-            "Set features.recompute_plan.use_reentrant to false."
+            "Global router aux loss requires captured router logits with an autograd graph; "
+            "check the recompute and loss configuration."
         )
 
     compute_device = gate_logits[0].device

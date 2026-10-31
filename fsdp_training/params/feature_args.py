@@ -96,14 +96,13 @@ class RecomputePlanConfig(BaseArguments):
                           "matches no module, split at the last '.' and wrap the method on "
                           "each matched instance."},
     )
-    use_reentrant: bool = False
     op_replay_scopes: List[OpReplayScopeConfig] = field(
         default_factory=list,
         metadata={"help": "Op replay (selective activation compression) scopes riding the recompute "
                           "boundary: each scope is (region x whitelist x save_rng). Non-empty "
-                          "enables the feature; only effective with use_reentrant=false (it "
-                          "activates via the non-reentrant checkpoint's context_fn). Nested zones "
-                          "resolve to the innermost scope; overlapping scopes: first in the list wins."},
+                          "enables the feature through the non-reentrant checkpoint's context_fn. "
+                          "Nested zones resolve to the innermost scope; overlapping scopes: first "
+                          "in the list wins."},
     )
     flatten_inputs: bool = field(
         default=False,
@@ -164,8 +163,7 @@ class LossArguments(BaseArguments):
             "help": "Router auxiliary loss scope. 'local' uses per-microbatch statistics; "
                     "'global' follows Megatron-LM global_aux_loss semantics by aggregating "
                     "expert token counts across the HSDP group. Global mode requires "
-                    "loss_type='per_token_loss'; when recompute is enabled, "
-                    "recompute_plan.use_reentrant must be false."
+                    "loss_type='per_token_loss' and non-reentrant activation recomputation."
         },
     )
     router_aux_loss_use_attention_mask: bool = field(
@@ -235,6 +233,7 @@ class ChunkMbsPlanConfig(BaseArguments):
 class FeatureArguments(BaseArguments):
     swap_plan: SwapPlanConfig = field(default_factory=SwapPlanConfig)
 
+    recompute: bool = False
     recompute_plan: RecomputePlanConfig = field(default_factory=RecomputePlanConfig)
 
     loss_cfg: LossArguments = field(default_factory=LossArguments)

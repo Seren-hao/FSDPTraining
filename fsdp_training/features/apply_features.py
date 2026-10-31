@@ -12,7 +12,6 @@ from fsdp_training.utils.str_match import module_name_match
 from ..params.feature_args import FeatureArguments
 from ..params.parallel_args import ParallelArguments
 from ..features.memory.async_offload import async_offload_modules, get_offload_modules
-from ..features.memory.recompute import recompute_modules
 from ..optimizer.grad_norm_overlap import manager as grad_norm_overlap_manager
 
 
@@ -27,10 +26,9 @@ def _chunk_layer_requested(model) -> bool:
         for _, module in model.named_modules()
     )
 
-# TODO(FSDPTurbo): FeaturesApplier remains the stable facade. Recompute,
-# activation offload, chunk loss, swap and optimizer hooks should be
-# delegated to FSDPTurbo once equivalent staged hooks are public.
-# Chunk MBS already delegates on demand (lazy import in apply_chunk_mbs).
+# TODO(FSDPTurbo): FeaturesApplier remains the stable facade. Legacy
+# activation offload should be delegated to FSDPTurbo once equivalent
+# staged hooks are public.
 
 
 class FeaturesApplier:
@@ -82,10 +80,21 @@ class FeaturesApplier:
         if not getattr(self.config, "recompute", False) or not getattr(self.config, "recompute_plan", None):
             return
 
+        require_fsdp_turbo("recompute")
+        from contextlib import nullcontext
+        from fsdp_turbo.memory.recompute.recompute import (
+            RecomputePlanConfig,
+            compose_checkpoint_contexts,
+            recompute_modules,
+        )
+        from fsdp_turbo.quantization.core.recompute_phase import (
+            mark_module_for_recompute,
+            mxfp8_recompute_context,
+        )
+
         plan = self.config.recompute_plan
-        context_fn = None
+        op_replay_context_fn = None
         if getattr(plan, "op_replay_scopes", None):
-            require_fsdp_turbo("recompute_plan.op_replay_scopes")
             from fsdp_turbo.memory.op_replay.op_replay import (
                 OpReplayScopeConfig,
                 build_op_replay_context_fn,
@@ -102,8 +111,33 @@ class FeaturesApplier:
                 )
                 for scope in plan.op_replay_scopes
             ]
-            context_fn = build_op_replay_context_fn(model, scope_configs, plan.use_reentrant, op_cache)
-        model = recompute_modules(model, plan, context_fn=context_fn)
+            op_replay_context_fn = build_op_replay_context_fn(model, scope_configs, False, op_cache)
+
+        def context_fn_factory(module):
+            context_fns = []
+            if op_replay_context_fn is not None:
+                context_fns.append(op_replay_context_fn)
+            if module is not None:
+                mark_module_for_recompute(module)
+                context_fns.append(
+                    lambda: (nullcontext(), mxfp8_recompute_context(module))
+                )
+            if not context_fns:
+                return None
+            if len(context_fns) == 1:
+                return context_fns[0]
+            return compose_checkpoint_contexts(context_fns)
+
+        turbo_plan = RecomputePlanConfig(
+            apply_modules=list(plan.apply_modules),
+            flatten_inputs=plan.flatten_inputs,
+        )
+        model = recompute_modules(
+            model,
+            turbo_plan,
+            context_fn_factory=context_fn_factory,
+            reject_nested=op_replay_context_fn is not None,
+        )
 
     def apply_activation_offload_modules(self, model):
         if (
@@ -257,8 +291,6 @@ class FeaturesApplier:
         apply_chunkmbs_module(chunk_mbs_modules=chunk_mbs_modules, chunkmbs_cfg=plan)
 
     def apply_optimizer_hook(self, model: torch.nn.Module, optimizer: torch.optim.Optimizer):
-        # TODO(FSDPTurbo): Already Turbo-backed; keep lazy import because the
-        # hook is only required by a configured quantization recipe.
         from fsdp_turbo.quantization.cache import hook_optimizer_step
 
         hook_optimizer_step(model, optimizer)

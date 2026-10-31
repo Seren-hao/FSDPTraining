@@ -9,6 +9,7 @@
 | tests/ut/test_config_cli_override.py | CPU | 0 | CLI 点路径覆盖会经过 schema 校验并正确合并 |
 | tests/ut/test_lora_merge.py | CPU | 0 | LoRA 合并公式、目标层校验、资源复制与非空输出保护 |
 | tests/ut/test_inference_modalities.py | CPU | 0 | 混合模态分布式推理与视觉塔分片组合的配置保护 |
+| tests/ut/test_recompute.py | CPU | 0 | Turbo 重计算接入、真实前反向与上下文组合 |
 
 ## ST
 

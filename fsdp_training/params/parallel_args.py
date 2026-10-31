@@ -96,12 +96,6 @@ class EPPlanConfig(BaseArguments):
             raise ValueError("EP balance only supports all2all, allgather dispatchers.")
 
 
-class RecomputePlanConfig(BaseArguments):
-    """Configuration for recompute plan."""
-    apply_modules: List[str] = field(default_factory=list)
-    use_reentrant: bool = False
-
-
 class ParallelArguments(BaseArguments):
     data_parallel_size: Optional[int] = field(
         default=None,
@@ -140,12 +134,6 @@ class ParallelArguments(BaseArguments):
         metadata={"help": "Expert Data Parallel size for MoE models."}
     )
     ep_plan: EPPlanConfig = field(default_factory=EPPlanConfig)
-
-    recompute: bool = field(
-        default=False,
-        metadata={"help": "Whether to enable Gradient Checkpointing (Activation Recomputation)."}
-    )
-    recompute_plan: RecomputePlanConfig = field(default_factory=RecomputePlanConfig)
 
     def model_post_init(self, __context):
         self.local_rank = envs.get("LOCAL_RANK", required=True)

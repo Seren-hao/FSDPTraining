@@ -103,7 +103,6 @@ features:
   recompute_plan:
     apply_modules:
       - model.layers.{*}.ffn
-    use_reentrant: false
 
 # ---------- 训练配置 ----------
 training:
