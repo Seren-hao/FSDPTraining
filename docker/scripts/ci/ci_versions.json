@@ -26,8 +26,8 @@
       },
       "fla": {
         "repository": "https://github.com/flashserve/flash-linear-attention-npu.git",
-        "version": "26.6.0",
-        "revision": "cf1947bff0e75522f9cc0bba5814e6705dc80aae",
+        "version": "26.9.1",
+        "revision": "5cc699069c7f91a35aabd583032c8720a0b626fa",
         "soc": "ascend910b"
       }
     }

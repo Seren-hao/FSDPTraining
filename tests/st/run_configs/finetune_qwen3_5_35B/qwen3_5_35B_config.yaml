@@ -19,11 +19,11 @@ parallel:
     num_to_forward_prefetch: 1
     num_to_backward_prefetch: 1
   ulysses_parallel_size: 1 # 开启 ulysses-cp 时, 请将 model 的 attn_implementation 设置为 flash_attention_2
-  expert_parallel_size: 1
+  expert_parallel_size: 8
   ep_plan:
     apply_modules:
       - model.language_model.layers.{*}.mlp.experts
-    dispatcher: alltoall
+    dispatcher: all2all
 
 ### 数据相关配置
 data:
@@ -99,9 +99,6 @@ model:
   gdn_implementation: ascendc
   causal_conv1d_implementation: ascendc
   use_grouped_expert_matmul: true
-  # skip_recompute
-  skip_gdn_recompute: true
-  skip_flash_attn_recompute: true
 
 # 优化特性配置
 features:
@@ -116,7 +113,7 @@ features:
         - model.visual.blocks.{*}
         - model.language_model.layers.{*}
   # chunkloss配置
-  enable_chunk_loss: false
+  enable_chunk_loss: true
   chunkloss_plan:
     apply_module: lm_head
     chunk_size: 512
@@ -133,7 +130,7 @@ features:
      - model.language_model.layers.{*}
     chunk_mbs: 2 # 这个表示的是chunk之后的micro batchsize
     batch_dim: 0
-    chunk_arg_indexs: [0]
+    chunk_arg_indexes: [0]
     chunk_kwarg_names: ["position_embeddings", "position_ids", "rope_deltas", "attention_mask"]
 
   # ep balance

@@ -23,7 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PLATFORM = {"architecture": "aarch64", "os": "openeuler24.03", "npu": "910b"}
 REQUIRED_PACKAGES = ("torch", "torch-npu", "triton-ascend")
 # 固定 FLA 源码的 pyproject.toml 声明的构建依赖，以及 PyTorch 扩展编译所需 ninja。
-FLA_BUILD_PACKAGES = ("setuptools>=70.1", "wheel", "packaging", "psutil", "ninja")
+FLA_BUILD_PACKAGES = ("setuptools>=70.1", "wheel", "packaging", "psutil", "ninja", "cmake>=3.16")
 CONDA_CHANNELS = ("https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r")
 # 包管理只检查 Conda 内部依赖，不混入 CANN 附带的 Python 工具包。
 PIP = ("python", "-I", "-m", "pip")
@@ -229,9 +229,9 @@ class EnvironmentBuilder:
         build_environment = {"FLA_NPU_SOC": fla["soc"], "FLA_NPU_DISABLE_PTH": "1",
                              "MAX_JOBS": "8", "CMAKE_BUILD_PARALLEL_LEVEL": "8"}
         self.run_in_environment(name,
-                                [*PIP, "wheel", "--no-build-isolation", "--no-deps", ".", "-w", "dist"],
+                                ["python", "scripts/build_wheel.py"],
                                 cwd=source, env=build_environment)
-        wheels = list((source / "dist").glob("flash_linear_attention_npu-*.whl"))
+        wheels = list((source / "dist").glob("flash_linear_attention_npu_a2-*.whl"))
         require(len(wheels) == 1, f"Expected one FLA wheel, found {len(wheels)}")
         self.run_in_environment(name, [*PIP, "install", "--no-deps", wheels[0]])
         # 检查 API、动态库和内核配置，不执行设备计算。

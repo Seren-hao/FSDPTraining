@@ -10,6 +10,9 @@ ST（系统测试）运行真实训练，再解析日志并检查步数是否完
 
 CI 镜像由 [ci/build_ci_envs.sh](../ci/build_ci_envs.sh) 提前构建。
 PR 流水线使用这个镜像创建容器，运行检查和测试。
+FLA-NPU 版本和源码提交固定在 [ci_versions.json](../docker/scripts/ci/ci_versions.json)，
+构建脚本使用 `scripts/build_wheel.py` 为 A2（ascend910b）编译 wheel。
+修改版本配置后需要重新构建镜像，并让流水线使用新镜像；仅修改配置不会更新已有镜像。
 
 在 PR 中评论 `compile` 触发流水线。
 阶段顺序见 [流水线配置](../.gitcode/workflows/pr-pipeline-mindspeed-FSDPTraning.yml)：

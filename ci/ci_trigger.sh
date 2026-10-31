@@ -30,6 +30,10 @@ cd "${WORKSPACE}/CODE"
 
 # 安装本仓库依赖
 pip install -e '.[test]'
+
+# 安装 MindSpeed-Ops，提供 GDN 所需的 Triton 算子。
+git clone https://gitcode.com/Ascend/MindSpeed-Ops.git "${WORKSPACE}/MindSpeed-Ops"
+pip install -e "${WORKSPACE}/MindSpeed-Ops" --no-build-isolation --no-deps
 echo "[CI] pip list:"
 pip list
 echo "[CI] npu-smi info:"
