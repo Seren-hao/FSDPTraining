@@ -121,28 +121,6 @@ stages:
     name: CodeCheck
     select: selected_by_default
     jobs:
-      UT_case_registry:
-        name: UT/ST case table check
-        outputs:
-          validated_revision: ${{ steps.check-cases.outputs.validated_revision }}
-        runs-on: [ self-hosted, common, x86, cpu=2 ]
-        container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
-        steps:
-          - name: checkout
-            uses: checkout
-            with:
-              token: ${{ secrets.GIT_TOKEN }}
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
-              allow-unsafe-pr-checkout: true
-          - name: Check UT/ST tables against test files
-            id: check-cases
-            run: |
-              set -e
-              PYTHON_BIN=$(command -v python3.11)
-              "$PYTHON_BIN" tests/run_tests.py --check-cases
-              echo "validated_revision=$(git rev-parse HEAD)" >> "$ATOMGIT_OUTPUT"
-
       CodeCheck_pre_commit:
         name: CodeCheck_pre_commit
         if : ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
@@ -174,7 +152,7 @@ stages:
             with:
               gc_token: ${{ secrets.GIT_TOKEN }}
             env:
-              SKIP: clang-tidy,ut-case-registry
+              SKIP: clang-tidy
 
       sca-pr:
         name: SCA
@@ -231,12 +209,10 @@ stages:
               path: CODE
               fetch-depth: 0
           - name: run UT-ST
-            env:
-              VALIDATED_REVISION: ${{ jobs.UT_case_registry.outputs.validated_revision }}
             run: |
               set -e
               echo "start FSDPTraining UT&ST: UT first, then Qwen3.5-35B-A3B single-node 8-card ST"
-              bash "${ATOMGIT_WORKSPACE}/CODE/ci/ci_trigger.sh" "${ATOMGIT_WORKSPACE}" main all "$VALIDATED_REVISION"
+              bash "${ATOMGIT_WORKSPACE}/CODE/ci/ci_trigger.sh" "${ATOMGIT_WORKSPACE}" main all
 
 post:
   jobs:
