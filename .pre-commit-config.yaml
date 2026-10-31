@@ -64,7 +64,7 @@ repos:
         name: UT/ST case table check
         entry: python tests/run_tests.py --check-cases
         language: python
-        language_version: python3.11
+        language_version: python3.12
         pass_filenames: false
         always_run: true
       - id: gitleaks-offline-scan
