@@ -1,4 +1,5 @@
 import logging
+from functools import wraps
 from typing import Optional
 
 import torch
@@ -137,14 +138,19 @@ def get_loss_func_params(
         reduction = "sum"
     elif loss_type == "default":
         # Default: normalize loss by total number of valid tokens in the batch.
-        alpha = loss_mask.sum()  # scalar
+        alpha = shift_labels.ne(ignore_index).sum().clamp_min(1)
         reduction = "sum"
     else:
         raise NotImplementedError(f"{loss_type} is not implemented!")
 
     ps = get_parallel_state()
     if ps.is_cp_enable():
-        shift_labels = split_forward_gather_backward_with_cp(shift_labels, dim=1)
+        from fsdp_turbo.distributed.context_parallel.batch import pad_tensor_to_group, split_tensor_to_group
+
+        # Training uses Turbo CP: labels must match its padded hidden shards.
+        cp_group = ps.get_cp_group()
+        shift_labels = pad_tensor_to_group(shift_labels, cp_group, dim=1, pad_value=ignore_index)
+        shift_labels = split_tensor_to_group(shift_labels, cp_group, dim=1)
 
     if chunk_size:
         # Split shifted labels into chunks along the sequence dimension for memory-efficient processing.
@@ -294,4 +300,17 @@ def build_loss_func(
 
     if is_mtp and loss_type == "per_token_loss":
         loss_func.avg_per_step_token_num = _kwargs[AVG_PER_STEP_TOKEN_NUM]
+    ps = get_parallel_state()
+    if ps.is_cp_enable():
+        from fsdp_turbo.distributed.context_parallel.loss import cp_all_reduce_forward_backward
+
+        cp_group = ps.get_cp_group()
+        local_loss_func = loss_func
+
+        @wraps(local_loss_func)
+        def cp_loss_func(*args, **loss_kwargs):
+            # One collective outside ChunkLoss/CCE, never inside grad_and_value.
+            return cp_all_reduce_forward_backward(local_loss_func(*args, **loss_kwargs), cp_group)
+
+        return cp_loss_func
     return loss_func

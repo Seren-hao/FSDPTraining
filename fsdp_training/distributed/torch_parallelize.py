@@ -19,6 +19,29 @@ class ParallelApplier:
         self.feature_config = feature_config
         self.parallel_state = get_parallel_state()
 
+    def apply_cp_modules(self, model):
+        """Bind Training-owned CP groups before quantization and parallel wrapping."""
+        config = self.config
+        if config.ring_attention_size == config.ulysses_parallel_size == config.kvallgather_parallel_size == 1:
+            return model
+        if config.ring_attention_size > 1:
+            raise NotImplementedError("Turbo CP does not implement Ring Attention.")
+        if config.kvallgather_parallel_size > 1:
+            raise NotImplementedError("KV AllGather CP is not supported yet; use Ulysses.")
+        if config.tensor_parallel_size > 1:
+            raise NotImplementedError("Turbo CP with TP is not adapted yet.")
+        loss_config = getattr(self.feature_config, "loss_cfg", None)
+        if (getattr(loss_config, "loss_type", "default") != "default"
+                or getattr(loss_config, "router_aux_loss_coef", 0) > 0):
+            raise NotImplementedError("Turbo CP requires default loss without router auxiliary loss.")
+        if not callable(getattr(model, "configure_context_parallel", None)):
+            raise NotImplementedError("The model must implement configure_context_parallel() in Turbo modeling.")
+        model.configure_context_parallel(
+            cp_group=self.parallel_state.get_cp_group(),
+            ulysses_group=self.parallel_state.get_ulysses_group(),
+        )
+        return model
+
     def apply_fsdp_modules(self, model, training_config):
         model = fully_shard_parallel_modules(model, self.parallel_state.get_hsdp_device_mesh(), self.config.fsdp_plan,
                                              training_config)
@@ -98,7 +121,10 @@ class ParallelApplier:
 
     def __call__(self, model):
         # Apply configuration-based parallel strategies
-        # Order matters: TP -> EP -> Host storage -> FSDP
+        # Feature wrappers are already installed; bind CP before parallel wrapping.
+        # Order matters: CP -> Quantization -> TP -> EP -> FSDP -> Prefetch
+
+        model = self.apply_cp_modules(model=model)
 
         # must set before fully_shard, inplace operation
         self.apply_quantization_modules(model=model)
