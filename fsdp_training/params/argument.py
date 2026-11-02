@@ -7,6 +7,7 @@ import os
 import yaml
 
 from fsdp_training.utils.dtype import get_dtype
+from fsdp_training.data.datasets.lf.func_utils.convert import has_media_columns
 from fsdp_training.params.data_args import DataArguments
 from fsdp_training.params.model_args import ModelArguments
 from fsdp_training.params.feature_args import FeatureArguments
@@ -15,6 +16,46 @@ from fsdp_training.params.parallel_args import ParallelArguments
 from fsdp_training.params.tools_args import ToolsArguments
 from fsdp_training.params.utils import instantiate_dataclass
 from fsdp_training.config.arguments.base_args import BaseArguments
+
+
+def _is_packed_pretrain_dataset(dataset_param):
+    if dataset_param is None or dataset_param.dataset_type != "lf":
+        return False
+
+    # Text-only pre-training keeps the legacy fixed-block packing and has no batch size limit.
+    if not has_media_columns(dataset_param.attr):
+        return False
+
+    basic_parameters = dataset_param.basic_parameters
+    return basic_parameters.stage == "pretrain" and basic_parameters.packing is not False
+
+
+def _validate_packed_pretrain_micro_batch_size(data_args, training_args):
+    dataset_param = data_args.dataset_param
+    if dataset_param is None:
+        return
+
+    if _is_packed_pretrain_dataset(dataset_param) and training_args.micro_batch_size != 1:
+        raise ValueError(
+            "Multimodal pre-training packing requires training.micro_batch_size=1, "
+            f"but got {training_args.micro_batch_size}. "
+            "Set training.micro_batch_size to 1 or disable packing."
+        )
+
+    if training_args.val_interval <= 0:
+        return
+
+    val_dataset_param = data_args.val_dataset_param
+    if val_dataset_param is None and dataset_param.basic_parameters.val_dataset:
+        val_dataset_param = dataset_param
+
+    val_micro_batch_size = training_args.val_micro_batch_size or training_args.micro_batch_size
+    if _is_packed_pretrain_dataset(val_dataset_param) and val_micro_batch_size != 1:
+        raise ValueError(
+            "Multimodal pre-training packing requires the effective validation micro batch size to be 1, "
+            f"but got {val_micro_batch_size}. "
+            "Set training.val_micro_batch_size to 1 or disable packing for the validation dataset."
+        )
 
 
 class Arguments(BaseArguments):
@@ -27,6 +68,7 @@ class Arguments(BaseArguments):
     features: FeatureArguments = field(default_factory=FeatureArguments)
 
     def model_post_init(self, __context):
+        _validate_packed_pretrain_micro_batch_size(self.data, self.training)
         self.training.compute_distributed_training(self.parallel)
 
 

@@ -13,6 +13,7 @@ CI 不读取或校验本表；实际执行范围由 `tests/ut/` 中 pytest 收�
 | tests/ut/test_lora_merge.py | CPU | 0 | LoRA 合并公式、目标层校验、资源复制与非空输出保护 |
 | tests/ut/test_inference_modalities.py | CPU | 0 | 混合模态分布式推理与视觉塔分片组合的配置保护 |
 | tests/ut/test_recompute.py | CPU | 0 | Turbo 重计算接入、真实前反向与上下文组合 |
+| tests/ut/test_multimodal_pretrain_packing.py | CPU | 0 | 多模态 pretrain packing：整篇文档不切开、`cu_seqlens` 与位置/label 边界、图片顺序、`micro_batch_size=1` 校验 |
 
 ## ST
 
