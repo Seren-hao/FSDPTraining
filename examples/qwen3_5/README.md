@@ -11,6 +11,7 @@
   - [安装配套版本的TriTon-Ascend](#3-安装配套版本的triton-ascend)
   - [安装fla-npu以适配AscendC](#4-安装fla-npu以适配ascendc)
   - [安装FSDPTurbo](#5-安装fsdpturbo)
+  - [安装MindSpeed-Ops](#6-安装mindspeed-ops)
 - [微调](#微调)
   - [准备工作](#1-准备工作)
   - [配置参数](#2-配置参数)
@@ -126,6 +127,18 @@ pip install -e .
 cd ..
 ```
 
+<a id="jump1.6"></a>
+### 6. 安装MindSpeed-Ops以支持GDN
+
+Qwen3.5 使用 FSDPTurbo 的 Gated Delta Net（GDN）实现。当模型配置 `gdn_implementation: ascendc` 时，GDN 需要同时安装 fla-npu 和 MindSpeed-Ops；其中 MindSpeed-Ops 提供 GDN 使用的 Triton 算子。请先完成上述 Triton-Ascend 和 fla-npu 安装，再执行：
+
+```shell
+git clone https://gitcode.com/Ascend/MindSpeed-Ops.git
+cd MindSpeed-Ops
+pip install -e . --no-build-isolation --no-deps
+cd ..
+```
+
 ---
 
 <a id="jump2"></a>
@@ -145,6 +158,10 @@ cd ..
 根据实际情况修改`xxx_config.yaml`中的数据集路径，包括`model_name_or_path`、`dataset_dir`、`dataset`等字段。
 
 示例：如果数据及其对应的json都在`/home/user/data/`目录下，其中json目录为`/home/user/data/video_data_path.json`，此时配置如下：`dataset_dir`配置为`/home/user/data/`、`dataset`配置为`/home/user/data/video_data_path.json`。
+
+【计算实现配置】
+
+`gdn_implementation` 和 `causal_conv1d_implementation` 均支持 `eager`、`auto` 和 `ascendc`，并非只支持 AscendC。`eager` 使用 PyTorch 实现；`auto` 根据设备和可用依赖选择实现；`ascendc` 要求 NPU，且不会在 AscendC 不可用时静默回退。示例配置使用 `ascendc`，GDN 依赖见上面的 MindSpeed-Ops 安装说明。其他配置的性能和设备支持情况需按实际环境验证。
 
 【单机运行配置】
 以qwen3_5模型为例：

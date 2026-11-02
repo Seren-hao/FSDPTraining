@@ -99,9 +99,6 @@ model:
   gdn_implementation: ascendc
   causal_conv1d_implementation: ascendc
   use_grouped_expert_matmul: true
-  # skip_recompute
-  skip_gdn_recompute: true
-  skip_flash_attn_recompute: true
 
 # 优化特性配置
 features:
