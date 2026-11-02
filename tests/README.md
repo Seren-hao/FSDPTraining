@@ -1,7 +1,7 @@
 # FSDPTraining 测试用例贡献指南
 
 UT（单元测试）用 pytest 检查独立功能。
-ST（系统测试）运行真实训练，再解析日志并检查步数是否完整。
+ST（系统测试）运行真实训练，再解析日志、检查步数并比较迭代耗时。
 
 测试范围见 [UT、ST 用例表](TEST_CASES.md)，用例表由维护者人工定期更新。
 CI 自动发现并执行用例，不读取或校验用例表。
@@ -109,12 +109,11 @@ UT、ST 在同一个容器里依次运行，均可使用 CPU 和全部 8 卡 NPU
    bash tests/st/st_run.sh a2 finetune_qwen3_5_35B
    ```
 
-[st_run.sh](st/st_run.sh) 先校验基线，再训练、解析日志并检查步数。耗时比较暂时跳过。
+[st_run.sh](st/st_run.sh) 先校验基线，再训练、解析日志、检查步数并比较耗时。
 日志保存在 `st/run_logs/<设备>/<用例名>.log`，结果保存在 `st/run_jsons/<设备>/<用例名>.json`。
 下次运行会覆盖同名产物。
 
-ST 临时禁用耗时门禁，仍执行训练、日志解析和步数校验。
-恢复耗时门禁时，跳过预热步后，实际平均耗时不能超过基线的 1.05 倍：
+ST 启用耗时门禁：跳过预热步后，实际平均耗时不能超过基线的 1.05 倍：
 
 ```text
 mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
@@ -122,7 +121,7 @@ mean(实际 time[warm_up:]) ≤ mean(基线 time[warm_up:]) × 1.05
 
 loss、显存只留档，梯度范数不参与比较。
 
-已有训练日志时，可以单独解析并校验步数，不用重新训练；当前 `test_time` 会跳过耗时比较：
+已有训练日志时，可以单独解析日志、校验步数并比较耗时，不用重新训练：
 
 ```bash
 python -m pytest -x -s tests/st/test_ci_st.py::TestCIST::test_time \
@@ -134,4 +133,4 @@ python -m pytest -x -s tests/st/test_ci_st.py::TestCIST::test_time \
 先创建输出 JSON 的父目录。
 手动比较 loss 或显存时，将 `test_time` 换成 `test_loss` 或 `test_allocated_memory`。
 默认容差分别为逐步 loss 相对误差 1%、按 rank 对齐的 allocated/max allocated 显存增幅 10%。
-比较的指标必须完整；手动比较不会改变 CI 当前禁用耗时门禁的行为。
+比较的指标必须完整；CI 只执行耗时比较，loss 和显存比较需手动运行。
