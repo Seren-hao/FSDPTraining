@@ -140,7 +140,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             )
 
             print_rank(logger.info, "> Initializing DeepSeek-V4.1 parameters...")
-            initialize_deepseek_v41_model(model)
+            initialize_deepseek_v41_model(model, device=torch.accelerator.current_accelerator())
         else:
             # FSDP requires a uniform original parameter dtype. Casting meta
             # parameters does not allocate storage and leaves complex RoPE buffers intact.
@@ -153,9 +153,11 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             for module in model.modules():
                 if getattr(module, "uses_host_offload", False):
                     module._apply = MethodType(_apply_preserving_host_engram_weight, module)
-            # The shared initializer calls model.init_weights() after FSDP materialization.
-            # Turbo initializes ordinary shards and skips initialized Host tables.
-            model.init_weights = partial(initialize_deepseek_v41_model, model)
+            # The shared initializer calls model.init_weights() after FSDP sharding.
+            # Turbo materializes any remaining meta shards and skips initialized Host tables.
+            model.init_weights = partial(
+                initialize_deepseek_v41_model, model, device=torch.accelerator.current_accelerator()
+            )
 
         # The data pipeline reuses the prepared tokenizer; the adapter already
         # keeps the final model_args as ``self.model_args``.

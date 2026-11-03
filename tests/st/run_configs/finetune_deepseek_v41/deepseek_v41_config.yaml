@@ -1,0 +1,96 @@
+# Small, from-scratch DeepSeek-V4.1 VL ST on one 8-card Ascend 910B3 (A2) node.
+# Uses the official tokenizer, but initializes reduced model weights from scratch.
+# Set model_name_or_path to the official tokenizer directory on the A2 host before running.
+parallel:
+  fully_shard_parallel_size: 8
+  fsdp_plan:
+    apply_modules:
+      - model.embed
+      - model.vision
+      - model.aligner
+      - model.layers.{*}
+      - model.head
+    hook_modules:
+      - model.layers.{*}
+      - model.vision
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    cast_forward_inputs: false
+  expert_parallel_size: 8
+
+data:
+  dataset_param:
+    dataset_type: deepseek_v41
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+    basic_parameters:
+      cutoff_len: 128
+      dataset: /home/ci_resource/data/DeepSeek-V4.1-Flash/mock_data_pic_num_2_textlen_4096.jsonl
+      overwrite_cache: true
+      max_samples: 8
+  dataloader_param:
+    pin_memory: true
+    shuffle: false
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    infinite_sampler: true
+    num_workers: 0
+    collate_param:
+      collator_id: deepseek_v41
+      ignore_pad_token_for_loss: true
+    enable_preload: false
+
+model:
+  model_id: deepseek_v41
+  config_path: /home/ci_resource/models/DeepSeek-V4.1-Flash/model_config.json
+  model_name_or_path: /home/ci_resource/models/DeepSeek-V4.1-Flash
+  dtype: null
+  head_compute_dtype: bf16
+  enable_engram: true
+  use_sparse_flash_attn: false
+  use_fused_lightning_indexer: false
+  use_fused_compressor: false
+  use_fused_mhc: false
+  use_fused_vision_flash_attn: false
+  use_fused_engram: false
+
+features:
+  loss_cfg:
+    loss_type: raw
+  recompute: false
+  enable_chunk_loss: false
+
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 3.0e-4
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  lr_min: 3.0e-5
+  weight_decay: 0.1
+  train_iters: 6
+  log_interval: 1
+  val_interval: 0
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: false
+  plugin:
+    - fsdp_training/models/deepseek_v41
+    - fsdp_training/data/datasets/deepseek_v41
+
+tools:
+  profile:
+    enable: false
+  memory_profile:
+    enable: false
+  tensorboard:
+    enable: false

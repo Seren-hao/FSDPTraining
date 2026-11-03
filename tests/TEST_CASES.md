@@ -21,3 +21,4 @@ CI 不读取或校验本表；实际执行范围由 `tests/ut/` 中 pytest 收�
 | 文件 | 运行设备 | NPU 卡数 | 测试内容 |
 | --- | --- | --- | --- |
 | tests/st/shell_scripts/finetune_qwen3_5_35B.sh | A2 | 8 | Qwen3.5-35B-A3B 微调完成、日志步数完整 |
+| tests/st/shell_scripts/finetune_deepseek_v41.sh | A2 | 8 | DeepSeek-V4.1 小模型多模态训练完成、日志步数完整 |
