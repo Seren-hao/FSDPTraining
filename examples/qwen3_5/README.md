@@ -121,6 +121,7 @@ python scripts/check_packaged_wheel_api.py
 拉取并安装Ascend的FSDPTurbo：
 
 ```shell
+cd ..
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
 cd FSDPTurbo
 pip install -e .
