@@ -1,15 +1,10 @@
 import torch
 from torch.distributed.fsdp import FSDPModule
 
-# TODO(FSDPTurbo): ParallelApplier remains the stable product-layer facade. Move
-# TP/EP/FSDP/prefetch implementations behind FSDPTurbo APIs without changing
-# Trainer.get_model() or the current application order.
-
 from .fully_shard_parallel import fully_shard_parallel_modules, set_modules_to_prefetch
 from .parallel_state import get_parallel_state
 from ..params.parallel_args import ParallelArguments
 from ..params.training_args import TrainingArguments
-from ..params.feature_args import FeatureArguments
 
 
 class ParallelApplier:
@@ -20,7 +15,7 @@ class ParallelApplier:
         self.parallel_state = get_parallel_state()
 
     def apply_cp_modules(self, model):
-        """Bind Training-owned CP groups before quantization and parallel wrapping."""
+        """Bind Training-owned CP groups before parallel wrapping."""
         config = self.config
         if config.ring_attention_size == config.ulysses_parallel_size == config.kvallgather_parallel_size == 1:
             return model
@@ -96,38 +91,12 @@ class ParallelApplier:
             set_modules_to_prefetch(model, fsdp_plan=self.config.fsdp_plan, ep_plan=ep_plan)
         return model
 
-    def apply_quantization_modules(self, model):
-        """Apply quantization based on quantization_format + quantization_recipe"""
-        if not self.training_config.quantization_plan.quant_recipe:
-            return
-        try:
-            quantization_plan = self.training_config.quantization_plan
-            quantization_plan.fsdp_world_size = self.config.fully_shard_parallel_size
-            quantization_plan._recompute_aware = (
-                bool(self.feature_config)
-                and self.feature_config.recompute
-                and quantization_plan.enable_fsdp_low_precision_all_gather
-                and quantization_plan.fsdp_low_precision_all_gather_mode == "on-demand"
-            )
-
-            # TODO(FSDPTurbo): This is already a direct Turbo dependency. Keep the
-            # import lazy so non-quantized Qwen3.5 runs do not require quantization extras.
-            from fsdp_turbo.quantization.converter.model_converter import build_model_converter
-
-            model_converters = build_model_converter(self.training_config.quantization_plan)
-            model_converters.convert(model)
-        except Exception as e:
-            raise RuntimeError("Failed to convert quantization plan") from e
-
     def __call__(self, model):
         # Apply configuration-based parallel strategies
         # Feature wrappers are already installed; bind CP before parallel wrapping.
-        # Order matters: CP -> Quantization -> TP -> EP -> FSDP -> Prefetch
+        # Order matters: CP -> TP -> EP -> FSDP -> Prefetch
 
         model = self.apply_cp_modules(model=model)
-
-        # must set before fully_shard, inplace operation
-        self.apply_quantization_modules(model=model)
 
         model = self.apply_tp_modules(model=model)
         model = self.apply_ep_modules(model=model)

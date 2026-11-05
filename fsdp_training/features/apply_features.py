@@ -9,6 +9,7 @@ if version.parse(transformers.__version__) >= version.parse("5.2.0"):
 
 from fsdp_training.utils.import_utils import require_fsdp_turbo
 from fsdp_training.utils.str_match import module_name_match
+from fsdp_training.distributed.parallel_state import get_parallel_state
 from ..params.feature_args import FeatureArguments
 from ..params.parallel_args import ParallelArguments
 from ..features.memory.async_offload import async_offload_modules, get_offload_modules
@@ -295,6 +296,27 @@ class FeaturesApplier:
 
         hook_optimizer_step(model, optimizer)
 
+    def apply_quantization_modules(self, model):
+        """Apply the configured quantization recipe to ``model`` in place."""
+        if not self.config.enable_quantization:
+            return
+
+        quantization_plan = self.config.quantization_plan
+        try:
+            quantization_plan.fsdp_world_size = get_parallel_state().fully_shard_parallel_size
+            quantization_plan._recompute_aware = (
+                self.config.recompute
+                and quantization_plan.enable_fsdp_low_precision_all_gather
+                and quantization_plan.fsdp_low_precision_all_gather_mode == "on-demand"
+            )
+
+            from fsdp_turbo.quantization.converter.model_converter import build_model_converter
+
+            model_converters = build_model_converter(quantization_plan)
+            model_converters.convert(model)
+        except Exception as exc:
+            raise RuntimeError("Failed to convert quantization plan") from exc
+
     def pre_fully_shard_apply(self, model):
         # The order of these operations is critical and must not be changed.
         # 1. Prepare Chunk Layer: Replaces the decoder forward with the single-chunk forward so
@@ -306,12 +328,15 @@ class FeaturesApplier:
         # 4. Finalize Chunk Layer: Installs the chunk scheduler outside recompute and offload.
         # 5. Chunk MBS: Splits the input batch into micro-batches. This must be the outermost wrapper
         #    so micro-batch slicing runs before chunking, recomputation, and activation offload.
+        # 6. Chunk Loss: Replaces the loss path before the model is sharded.
+        # 7. Quantization: Converts matched modules after feature wrappers and before parallel wrapping.
         self.apply_prepare_chunk_layer_modules(model)
         self.apply_recompute_models(model=model)
         self.apply_activation_offload_modules(model=model)
         self.apply_finalize_chunk_layer_modules(model)
         self.apply_chunk_mbs(model=model)
         self.apply_chunkloss(model=model)
+        self.apply_quantization_modules(model=model)
 
     def post_fully_shard_apply(self, model):
         self.apply_aux_loss_capture(model=model)

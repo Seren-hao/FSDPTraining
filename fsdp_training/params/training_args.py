@@ -1,6 +1,6 @@
 # Copyright 2025 Bytedance Ltd. and/or its affiliates
-from dataclasses import field, dataclass
-from typing import List, Literal, Optional, Any, Dict
+from dataclasses import field
+from typing import List, Literal, Optional
 import logging
 
 from fsdp_training import envs
@@ -8,24 +8,6 @@ from fsdp_training.params.lora_args import LoraArguments
 from fsdp_training.config.arguments.base_args import BaseArguments
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class QuantizeConfig:
-    quant_format: Optional [str] = None
-    quant_recipe: Optional [str] = None
-    block_size: int = 32
-    quant_apply_modules: List [str] = None
-    quant_ignored_modules: List [str] = None
-    converters: List [str] = None
-    enable_fsdp_low_precision_all_gather: bool = True
-    fsdp_low_precision_all_gather_mode: str = "on-demand"
-    _recompute_aware: bool = field (default=False, repr=False)
-    fsdp_world_size: int = 1
-    quant_gmm: bool = False
-    gemm_gradient_accumulation_fusion: bool = False
-    extra_args: Dict [str, Any] = field (default_factory=dict)  # for future extensibility
-
 
 class Profiler(BaseArguments):
     enable: bool = field(
@@ -341,11 +323,6 @@ class TrainingArguments(BaseArguments):
     lr_scaling_plan: Optional[List[LearningRateScalingPlanArguments]] = field(
         default=None,
         metadata={"help": "Learning rate ratios for layers in the model. Each element is a regex pattern to match the layer name and a ratio to apply to the learning rate."},
-    )
-
-    quantization_plan: QuantizeConfig = field(
-        default_factory=QuantizeConfig,
-        metadata={"help": "Quantization plan."},
     )
 
     def model_post_init(self, __context):

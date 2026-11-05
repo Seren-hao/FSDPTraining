@@ -1,10 +1,27 @@
 # pylint: skip-file
 from dataclasses import dataclass, field
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Any, Dict
 
 from pydantic import model_validator
 
 from fsdp_training.config.arguments.base_args import BaseArguments
+
+
+@dataclass
+class QuantizeConfig:
+    quant_format: Optional [str] = None
+    quant_recipe: Optional [str] = None
+    block_size: int = 32
+    quant_apply_modules: List [str] = None
+    quant_ignored_modules: List [str] = None
+    converters: List [str] = None
+    enable_fsdp_low_precision_all_gather: bool = True
+    fsdp_low_precision_all_gather_mode: str = "on-demand"
+    _recompute_aware: bool = field (default=False, repr=False)
+    fsdp_world_size: int = 1
+    quant_gmm: bool = False
+    gemm_gradient_accumulation_fusion: bool = False
+    extra_args: Dict [str, Any] = field (default_factory=dict)  # for future extensibility
 
 
 class SwapPlanConfig(BaseArguments):
@@ -236,6 +253,15 @@ class FeatureArguments(BaseArguments):
     recompute: bool = False
     recompute_plan: RecomputePlanConfig = field(default_factory=RecomputePlanConfig)
 
+    enable_quantization: bool = field(
+        default=False,
+        metadata={"help": "Whether to enable model quantization."},
+    )
+    quantization_plan: QuantizeConfig = field(
+        default_factory=QuantizeConfig,
+        metadata={"help": "Quantization plan."},
+    )
+
     loss_cfg: LossArguments = field(default_factory=LossArguments)
 
     enable_chunk_loss: bool = field(
@@ -348,4 +374,17 @@ class FeatureArguments(BaseArguments):
             raise ValueError(
                 "features.chunkmbs_plan.apply_modules must not be empty when "
                 "features.enable_chunk_mbs=true.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_quantization_plan(self):
+        plan = self.quantization_plan
+        if not self.enable_quantization:
+            return self
+
+        if not plan.quant_recipe:
+            raise ValueError(
+                "features.quantization_plan.quant_recipe must be configured when "
+                "features.enable_quantization=true."
+            )
         return self

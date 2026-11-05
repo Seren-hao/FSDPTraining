@@ -105,7 +105,7 @@ class Trainer:
         self.lr_scheduler = self.get_scheduler()
 
         # must behind lr_schedule builder
-        if args.training.quantization_plan.quant_recipe:
+        if args.features.enable_quantization:
             self.model_features_applier.apply_optimizer_hook(self.model, self.optimizer)
 
         # Create the training engine
