@@ -7,6 +7,7 @@ CI 不读取或校验本表；实际执行范围由 `tests/ut/` 中 pytest 收�
 
 | 文件 | 运行设备 | NPU 卡数 | 测试内容 |
 | --- | --- | --- | --- |
+| tests/ut/test_flash_attention.py | CPU | 0 | 非Ring注意力输出与梯度、Ring入口拒绝及NPU注意力模块导入解耦 |
 | tests/ut/test_chunk_loss.py | CPU | 0 | ChunkLoss 合并 BS、非 2 的幂切块、alpha 对齐及 loss/梯度一致性 |
 | tests/ut/test_qwen3_5_turbo_config.py | CPU | 0 | Qwen3.5 计算后端映射、参数优先级与无效配置校验 |
 | tests/ut/test_checkpoint_converter.py | CPU | 0 | Checkpoint 转换、分片往返、MTP 恢复与异常保护 |

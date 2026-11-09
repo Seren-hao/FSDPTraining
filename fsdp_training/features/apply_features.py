@@ -27,10 +27,6 @@ def _chunk_layer_requested(model) -> bool:
         for _, module in model.named_modules()
     )
 
-# TODO(FSDPTurbo): FeaturesApplier remains the stable facade. Legacy
-# activation offload should be delegated to FSDPTurbo once equivalent
-# staged hooks are public.
-
 
 class FeaturesApplier:
     def __init__(self, feature_config: FeatureArguments):

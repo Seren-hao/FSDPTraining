@@ -53,11 +53,6 @@ from fsdp_training.log import print_rank, init_logger
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Keep Trainer and its lifecycle in this repository. Replace only
-# ParallelApplier/FeaturesApplier internals with FSDPTurbo adapters after the Turbo
-# staged apply API can preserve the current pre_fully_shard -> parallel ->
-# post_fully_shard ordering.
-
 
 class Trainer:
     def __init__(

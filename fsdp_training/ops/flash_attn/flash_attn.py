@@ -1,7 +1,6 @@
 from typing import Optional, Union, List, Tuple
 import logging
 
-from einops import rearrange
 import torch
 import torch.distributed as dist
 from transformers.modeling_flash_attention_utils import (
@@ -11,7 +10,6 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from ...distributed.parallel_state import get_parallel_state
 from ...utils.device import IS_NPU_AVAILABLE
-from ...distributed.context_parallel.utils import cal_split_sizes
 from ...distributed.context_parallel.communication import (
     all_to_all,
     split_forward_gather_backward,
@@ -22,10 +20,6 @@ from ...distributed.context_parallel.kvallgather_context_parallel.kvallgather_co
 
 if IS_NPU_AVAILABLE:
     import torch_npu
-    from ...distributed.context_parallel.ring_context_parallel.ring_context_parallel import (
-        ringattn_context_parallel,
-        ringattn_context_parallel_tnd_general,
-    )
 
 
 logger = logging.getLogger(__name__)
@@ -121,57 +115,6 @@ def transformers_flash_attention_forward(
         implementation=attn_implementation,
         **kwargs,
     )
-
-
-def do_ring_attention(
-    q,
-    k,
-    v,
-    head_num,
-    softmax_scale,
-    is_causal,
-    fa_layout="SBH",
-    attn_mask=None,
-    dropout_p=0.0,
-    seq_split_lens: Optional[list[int] | torch.Tensor] = None,
-):
-    ps = get_parallel_state()
-    cp_group = ps.get_ring_group()
-    cp_size = ps.get_ring_group_size()
-    rank = ps.get_ring_rank()
-    cp_global_ranks = ps.get_ring_device_mesh().mesh.tolist()
-
-    cp_para = dict()
-
-    cp_para["causal"] = is_causal
-    cp_para["cp_group"] = cp_group
-    cp_para["cp_size"] = cp_size
-    cp_para["rank"] = rank
-
-    cp_para["cp_global_ranks"] = cp_global_ranks
-    cp_para["cp_group_for_send_recv_overlap"] = None
-    cp_para["megatron_cp_in_bnsd"] = fa_layout.upper() == "BNSD"
-
-    if fa_layout.upper() == "SBH" or fa_layout.upper() == "BNSD":
-        # input shapes is a 1-D list
-        if seq_split_lens is not None:
-            seq_split_lens = seq_split_lens.cpu().tolist()
-        output = ringattn_context_parallel(
-            q, k, v, head_num, cp_para, softmax_scale, attn_mask, dropout_p, shapes=seq_split_lens
-        )
-    elif not is_causal and fa_layout.upper() == "TND":
-        # input shapes is a 2-D tensor
-        output = ringattn_context_parallel_tnd_general(
-            q, k, v, head_num, cp_para, softmax_scale, attn_mask, dropout_p, shapes=seq_split_lens
-        )
-    elif is_causal and fa_layout.upper() == "TND":
-        raise NotImplementedError(f"Ring Attention TND layout not support causal mask now.")
-    else:
-        raise ValueError(
-            f"Ring Attention only support fa layout: `SBH`、`SBND` and `TND`, bug got {fa_layout.upper()}."
-        )
-
-    return output
 
 
 def _npu_fa_chunked_varlen_attention(
@@ -270,7 +213,6 @@ def flash_attention_forward(
     input_layout: str = "1NTD",  # Input layout for query, key, and value.
     # Only effective on NPU when attn_implementation is 'flash_attention_2'.
     # Valid options: BNSD, BSND, 1NTD, 1TND.
-    ring_in_bnsd: bool = False,  # do_ring_attention input_layout is sbh, calculate in bnsd layout, only used for ring cp or hybrid cp.
     skip_ulysses: bool = False,  # Skip ulysses for some ViT cases like internvl3.5
     total_seq_len: int = None,  # unaligned cp need this
     seq_split_lens: torch.Tensor = None,  # unaligned cp need this
@@ -299,9 +241,9 @@ def flash_attention_forward(
             )
 
         # Convert cumulative sequence lengths to list format for NPU API.
-        # (For ring cp, cu_seqlens info in seq_split_lens)
-        if not dist.is_initialized() or not (get_parallel_state().is_ring_enable() and seq_split_lens is not None):
-            cu_seq_lens_q, cu_seq_lens_k, input_layout = _convert_cu_seq_lens(cu_seq_lens_q, cu_seq_lens_k, input_layout=input_layout)
+        cu_seq_lens_q, cu_seq_lens_k, input_layout = _convert_cu_seq_lens(
+            cu_seq_lens_q, cu_seq_lens_k, input_layout=input_layout
+        )
 
         # Determine sequence length based on layout.
         if input_layout in ["BSND", "1TND"]:
@@ -348,7 +290,6 @@ def flash_attention_forward(
     # Modification: ============= CONTEXT PARALLEL (CP) =============
     ps = get_parallel_state()
     is_ulysses_enabled = ps.is_ulysses_enable() if dist.is_initialized() else False
-    is_ring_enabled = ps.is_ring_enable() if dist.is_initialized() else False
 
     if use_npu_fusion_fa:
         if input_layout in ["BSND", "1TND"]:
@@ -388,311 +329,179 @@ def flash_attention_forward(
                 f"seq_split_lens should be a 1-dimensional tensor or a 2-dimensional tensor, bug got {seq_split_lens.shape}"
             )
 
-    if is_ring_enabled:
-        if not IS_NPU_AVAILABLE:
-            raise ValueError(f"Ring Attention now only support in NPU.")
+    # KV AllGather applies to the (causal) text full-attention layers, whose input
+    # is cp-split.  Vision attention is non-causal and its packed data is split over
+    # the ulysses group only (packed_data_*_with_cp) -- it is replicated across the
+    # kvallgather group and gathered back to full before merging into the text stream,
+    # so it stays on the plain Ulysses path below.
+    is_kvallgather_enabled = ps.is_kvallgather_enable() if dist.is_initialized() else False
+    is_kvag = is_kvallgather_enabled and not skip_ulysses and is_causal
+    # packed varlen under kvag: gather-full-Q exact mode (set by kv_all_gather_attention_qkv)
+    _kvag_varlen = False
+    if is_kvag:
+        (query, key, value, seq_len, q_head_num,
+         kv_group, _kv_split_sizes, _kvag_varlen,
+         cu_seq_lens_q, cu_seq_lens_k) = kv_all_gather_attention_qkv(
+            query, key, value,
+            head_dim_index=head_dim_index,
+            seq_dim_index=seq_dim_index,
+            total_seq_len=total_seq_len,
+            is_causal=is_causal,
+            cu_seq_lens_q=cu_seq_lens_q,
+            cu_seq_lens_k=cu_seq_lens_k,
+        )
+    elif is_ulysses_enabled and not skip_ulysses:
+        # ulysses a2a
+        query = all_to_all(
+            query,
+            ps.get_ulysses_group(),
+            scatter_dim=head_dim_index,
+            gather_dim=seq_dim_index,
+            gather_size=total_seq_len,
+        )
+        key = all_to_all(
+            key,
+            ps.get_ulysses_group(),
+            scatter_dim=head_dim_index,
+            gather_dim=seq_dim_index,
+            gather_size=total_seq_len,
+        )
+        value = all_to_all(
+            value,
+            ps.get_ulysses_group(),
+            scatter_dim=head_dim_index,
+            gather_dim=seq_dim_index,
+            gather_size=total_seq_len,
+        )
 
+        # Only after all_to_all we got the full seq_len
+        seq_len = query.shape[seq_dim_index]
+        q_head_num = query.shape[head_dim_index]
 
-        if use_npu_fusion_fa:
-            if input_layout in ["1TND", "1NTD"]:
-                ring_fa_layout = "TND"
-            else:
-                ring_fa_layout = "SBH"
-        else:
-            raise RuntimeError(f"Ring Attention now only support when _attn_implementation is flash_attention_2")
+    if use_npu_fusion_fa:
+        if input_layout in ["BNSD", "BSND"]:
+            layout = input_layout
+        elif input_layout in ["1TND"]:
+            layout = "TND"
+        elif input_layout in ["1NTD"]:
+            layout = "TND"
+            # layout: 1NTD -> 1TND
+            query = query.transpose(1, 2)
+            key = key.transpose(1, 2)
+            value = value.transpose(1, 2)
 
-        # Validate tensor layout for Ring Attention
-        # For TND format, ensure input is [1, n, t, d] where t = seq_len * batch_size
-        if ring_fa_layout.upper() == "TND" and query.shape[0] != 1:
-            raise ValueError(
-                f"When Ring Attention's fa layout is `TND`, input format should be [1, n, t, d], which t equals seq_len * batch_size."
+        if input_layout in ["1TND", "1NTD"]:
+            query = query.squeeze(0)
+            key = key.squeeze(0)
+            value = value.squeeze(0)
+
+        if attention_mask is None and is_causal:
+            attention_mask = get_attn_mask(device=query.device)
+
+        # Check if the attention mask is valid.
+        if attention_mask is not None and (
+            attention_mask.ndim != 2 or attention_mask.shape[0] != attention_mask.shape[1]
+        ):
+            attention_mask = get_attn_mask(device=query.device) if is_causal else None
+
+        # features.fa_varlen_chunk_tokens (default 0 = off): per-sub-call token budget for
+        # splitting the packed-varlen full-sequence FA into sample-group sub-calls, bounding
+        # the backward grad workspace (scales with full Q length). See _npu_fa_chunked_varlen_attention.
+        _varlen_chunk_tokens = kwargs.get("fa_varlen_chunk_tokens", 0)
+        _fa_chunk_active = (
+            _kvag_varlen
+            and _varlen_chunk_tokens > 0
+            and cu_seq_lens_q is not None
+            # The chunked impl below is written for the 3-D TND layout
+            # (torch.split/narrow on dim=0 = time). Other layouts would split
+            # the batch/head axis instead -- fall back to the single full call.
+            and input_layout == "1TND"
+            # Chunking requires identical q/k segment bounds (the premise that
+            # in-chunk K/V share Q's range). The kvag packed path currently
+            # passes the same cu for q/k; a mismatch means an unexpected call
+            # shape -- fall back to the single full call rather than compute wrong silently.
+            and cu_seq_lens_q == cu_seq_lens_k
+        )
+        if _fa_chunk_active:
+            attn_output = _npu_fa_chunked_varlen_attention(
+                query, key, value,
+                q_head_num=q_head_num,
+                layout=layout,
+                attention_mask=attention_mask,
+                cu_seq_lens_q=cu_seq_lens_q,
+                scaling=scaling,
+                dropout=dropout,
+                chunk_tokens=_varlen_chunk_tokens,
+                sparse_mode=3 if is_causal else 0,
             )
-
-        # For causal attention, Ring Attention doesn't need mask
-        if is_causal:
-            attention_mask = None
-
-        # Split attention mask across ring groups
-        if attention_mask is not None:
-            if len(attention_mask.shape) == 2:  # [S_q, S_k]
-                seq_dim = 0
-            elif len(attention_mask.shape) == 3:  # [B, S_q, S_k]
-                seq_dim = 1
-            else:  # [B, 1, S_q, S_k]
-                seq_dim = 2
-
-            mask_row = attention_mask.chunk(ps.get_ring_group_size(), dim=seq_dim)[ps.get_ring_rank()].contiguous()
-            attention_mask = [m.contiguous() for m in mask_row.chunk(ps.get_ring_group_size(), dim=seq_dim + 1)]
-
-        if is_ulysses_enabled:
-            # Calculate sequence length per ring rank
-            if seq_split_lens is not None:
-                if seq_split_lens.ndim == 1:
-                    # For 1D seq_split_lens: directly get the sequence length for this ring rank
-                    seq_len_this_ring_rank = seq_split_lens[ps.get_ring_rank()]
-                else:
-                    # For 2D seq_split_lens: sum the elements for this ring rank
-                    seq_len_this_ring_rank = seq_split_lens[ps.get_ring_rank()].sum()
-            elif total_seq_len is not None:
-                # Calculate split sizes based on total sequence length and ring group size, then get this ring's portion
-                seq_len_this_ring_rank = cal_split_sizes(total_seq_len, ps.get_ring_group_size())[ps.get_ring_rank()]
-            else:
-                seq_len_this_ring_rank = None
-
-            # ulysses a2a
-            query = all_to_all(
+        else:
+            attn_output = torch_npu.npu_fusion_attention(
                 query,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=seq_len_this_ring_rank,
-            )
-            key = all_to_all(
                 key,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=seq_len_this_ring_rank,
-            )
-            value = all_to_all(
                 value,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=seq_len_this_ring_rank,
-            )
+                q_head_num,
+                layout,
+                pse=None,
+                padding_mask=None,
+                atten_mask=attention_mask,
+                actual_seq_qlen=cu_seq_lens_q,
+                actual_seq_kvlen=cu_seq_lens_k,
+                scale=scaling,
+                keep_prob=1 - dropout,
+                inner_precise=0,
+                sparse_mode=3 if is_causal else 0,
+            )[0]
 
-            # Update number of query heads after all-to-all
-            q_head_num = q_head_num // ps.get_ulysses_group_size()
+        if input_layout in ["1TND", "1NTD"]:
+            attn_output = attn_output.unsqueeze(0)
 
-        # ring attention only support input layout: TND or SBH
-        if ring_fa_layout.upper() == "TND":
-            if input_layout in ["1NTD"]:
-                # layout: 1NTD -> 1TND
-                query = query.transpose(1, 2)
-                key = key.transpose(1, 2)
-                value = value.transpose(1, 2)
-
-            # layout：1TND -> TND
-            query = query.reshape(-1, query.shape[-2], query.shape[-1])
-            key = key.reshape(-1, key.shape[-2], key.shape[-1])
-            value = value.reshape(-1, value.shape[-2], value.shape[-1])
-        else:
-            if input_layout in ["BSND"]:
-                # layout：BSND -> SBH
-                query = rearrange(query, "B S N D -> S B (N D)")
-                key = rearrange(key, "B S N D -> S B (N D)")
-                value = rearrange(value, "B S N D -> S B (N D)")
-            else:
-                # layout：BNSD -> SBH
-                query = rearrange(query, "B N S D -> S B (N D)")
-                key = rearrange(key, "B N S D -> S B (N D)")
-                value = rearrange(value, "B N S D -> S B (N D)")
-
-        ring_cal_layout = "BNSD" if ring_in_bnsd else ring_fa_layout
-        if ring_fa_layout == "TND" and ring_cal_layout == "BNSD":
-            raise NotImplementedError(f"Ring attention calculated in bnsd not support packing data")
-
-        # ring attention calculate
-        attn_output = do_ring_attention(
+    else:
+        attn_output = _flash_attention_forward(
             query,
             key,
             value,
-            q_head_num,
-            softmax_scale=scaling,
+            attention_mask,
+            query_length=seq_len,
             is_causal=is_causal,
-            fa_layout=ring_cal_layout,
-            attn_mask=attention_mask,
-            dropout_p=dropout,
-            seq_split_lens=seq_split_lens,
-        )  # Output in sbh or tnd layout
+            dropout=dropout,
+            softmax_scale=scaling,
+            sliding_window=sliding_window,
+            softcap=softcap,
+            use_top_left_mask=False,
+            target_dtype=target_dtype,
+            attn_implementation=module.config._attn_implementation,
+            layer_idx=module.layer_idx if hasattr(module, "layer_idx") else None,
+            cu_seq_lens_q=cu_seq_lens_q,
+            cu_seq_lens_k=cu_seq_lens_k,
+            **kwargs,
+        )
 
-        # Convert back to original layout: BSND or 1TND
-        if ring_fa_layout.upper() == "TND":
-            attn_output = attn_output.unsqueeze(0)
-        else:
-            attn_output = rearrange(attn_output, "S B (N D) -> B S N D", N=q_head_num)
-
-        # usp
-        if is_ulysses_enabled:
-            attn_output = all_to_all(attn_output, ps.get_ulysses_group(), scatter_dim=1, gather_dim=2)
-
-        return attn_output, None
-
-    else:
-        # KV AllGather applies to the (causal) text full-attention layers, whose input
-        # is cp-split.  Vision attention is non-causal and its packed data is split over
-        # the ulysses group only (packed_data_*_with_cp) -- it is replicated across the
-        # kvallgather group and gathered back to full before merging into the text stream,
-        # so it stays on the plain Ulysses path below.
-        is_kvallgather_enabled = ps.is_kvallgather_enable() if dist.is_initialized() else False
-        is_kvag = is_kvallgather_enabled and not skip_ulysses and is_causal
-        # packed varlen under kvag: gather-full-Q exact mode (set by kv_all_gather_attention_qkv)
-        _kvag_varlen = False
-        if is_kvag:
-            (query, key, value, seq_len, q_head_num,
-             kv_group, _kv_split_sizes, _kvag_varlen,
-             cu_seq_lens_q, cu_seq_lens_k) = kv_all_gather_attention_qkv(
-                query, key, value,
-                head_dim_index=head_dim_index,
-                seq_dim_index=seq_dim_index,
-                total_seq_len=total_seq_len,
-                is_causal=is_causal,
-                cu_seq_lens_q=cu_seq_lens_q,
-                cu_seq_lens_k=cu_seq_lens_k,
+    # Ulysses: attention a2a (inverse) -- restore full heads on the local sequence shard.
+    # For KV AllGather local-Q, the output is already the local S/kv shard (Q was
+    # local), so the inverse ulysses a2a alone yields the local S/cp shard.
+    if is_kvag or (is_ulysses_enabled and not skip_ulysses):
+        if use_npu_fusion_fa and input_layout in ["1NTD"]:
+            # attn_output layout: TND
+            seq_dim_index = 1
+            head_dim_index = 2
+        if _kvag_varlen:
+            # packed varlen mode: output is the FULL sequence (replicated across the kv
+            # group) — take this rank's Q block back out. Forward split / backward
+            # all_gather (blocks disjoint => concat == sum; grad_scale=None — see above),
+            # feeding Q's split-backward on the gather side.
+            attn_output = split_forward_gather_backward(
+                attn_output, kv_group, dim=seq_dim_index,
+                split_sizes=_kv_split_sizes, grad_scale=None,
             )
-        elif is_ulysses_enabled and not skip_ulysses:
-            # ulysses a2a
-            query = all_to_all(
-                query,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=total_seq_len,
-            )
-            key = all_to_all(
-                key,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=total_seq_len,
-            )
-            value = all_to_all(
-                value,
-                ps.get_ulysses_group(),
-                scatter_dim=head_dim_index,
-                gather_dim=seq_dim_index,
-                gather_size=total_seq_len,
-            )
+        attn_output = all_to_all(
+            attn_output, ps.get_ulysses_group(), scatter_dim=seq_dim_index, gather_dim=head_dim_index
+        )
 
-            # Only after all_to_all we got the full seq_len
-            seq_len = query.shape[seq_dim_index]
-            q_head_num = query.shape[head_dim_index]
+    if use_npu_fusion_fa:
+        if input_layout in ["BNSD"]:
+            attn_output = attn_output.transpose(1, 2)
 
-        if use_npu_fusion_fa:
-            if input_layout in ["BNSD", "BSND"]:
-                layout = input_layout
-            elif input_layout in ["1TND"]:
-                layout = "TND"
-            elif input_layout in ["1NTD"]:
-                layout = "TND"
-                # layout: 1NTD -> 1TND
-                query = query.transpose(1, 2)
-                key = key.transpose(1, 2)
-                value = value.transpose(1, 2)
-
-            if input_layout in ["1TND", "1NTD"]:
-                query = query.squeeze(0)
-                key = key.squeeze(0)
-                value = value.squeeze(0)
-
-            if attention_mask is None and is_causal:
-                attention_mask = get_attn_mask(device=query.device)
-
-            # Check if the attention mask is valid.
-            if attention_mask is not None and (
-                attention_mask.ndim != 2 or attention_mask.shape[0] != attention_mask.shape[1]
-            ):
-                attention_mask = get_attn_mask(device=query.device) if is_causal else None
-
-            # features.fa_varlen_chunk_tokens (default 0 = off): per-sub-call token budget for
-            # splitting the packed-varlen full-sequence FA into sample-group sub-calls, bounding
-            # the backward grad workspace (scales with full Q length). See _npu_fa_chunked_varlen_attention.
-            _varlen_chunk_tokens = kwargs.get("fa_varlen_chunk_tokens", 0)
-            _fa_chunk_active = (
-                _kvag_varlen
-                and _varlen_chunk_tokens > 0
-                and cu_seq_lens_q is not None
-                # The chunked impl below is written for the 3-D TND layout
-                # (torch.split/narrow on dim=0 = time). Other layouts would split
-                # the batch/head axis instead -- fall back to the single full call.
-                and input_layout == "1TND"
-                # Chunking requires identical q/k segment bounds (the premise that
-                # in-chunk K/V share Q's range). The kvag packed path currently
-                # passes the same cu for q/k; a mismatch means an unexpected call
-                # shape -- fall back to the single full call rather than compute wrong silently.
-                and cu_seq_lens_q == cu_seq_lens_k
-            )
-            if _fa_chunk_active:
-                attn_output = _npu_fa_chunked_varlen_attention(
-                    query, key, value,
-                    q_head_num=q_head_num,
-                    layout=layout,
-                    attention_mask=attention_mask,
-                    cu_seq_lens_q=cu_seq_lens_q,
-                    scaling=scaling,
-                    dropout=dropout,
-                    chunk_tokens=_varlen_chunk_tokens,
-                    sparse_mode=3 if is_causal else 0,
-                )
-            else:
-                attn_output = torch_npu.npu_fusion_attention(
-                    query,
-                    key,
-                    value,
-                    q_head_num,
-                    layout,
-                    pse=None,
-                    padding_mask=None,
-                    atten_mask=attention_mask,
-                    actual_seq_qlen=cu_seq_lens_q,
-                    actual_seq_kvlen=cu_seq_lens_k,
-                    scale=scaling,
-                    keep_prob=1 - dropout,
-                    inner_precise=0,
-                    sparse_mode=3 if is_causal else 0,
-                )[0]
-
-            if input_layout in ["1TND", "1NTD"]:
-                attn_output = attn_output.unsqueeze(0)
-
-        else:
-            attn_output = _flash_attention_forward(
-                query,
-                key,
-                value,
-                attention_mask,
-                query_length=seq_len,
-                is_causal=is_causal,
-                dropout=dropout,
-                softmax_scale=scaling,
-                sliding_window=sliding_window,
-                softcap=softcap,
-                use_top_left_mask=False,
-                target_dtype=target_dtype,
-                attn_implementation=module.config._attn_implementation,
-                layer_idx=module.layer_idx if hasattr(module, "layer_idx") else None,
-                cu_seq_lens_q=cu_seq_lens_q,
-                cu_seq_lens_k=cu_seq_lens_k,
-                **kwargs,
-            )
-
-        # Ulysses: attention a2a (inverse) -- restore full heads on the local sequence shard.
-        # For KV AllGather local-Q, the output is already the local S/kv shard (Q was
-        # local), so the inverse ulysses a2a alone yields the local S/cp shard.
-        if is_kvag or (is_ulysses_enabled and not skip_ulysses):
-            if use_npu_fusion_fa and input_layout in ["1NTD"]:
-                # attn_output layout: TND
-                seq_dim_index = 1
-                head_dim_index = 2
-            if _kvag_varlen:
-                # packed varlen mode: output is the FULL sequence (replicated across the kv
-                # group) — take this rank's Q block back out. Forward split / backward
-                # all_gather (blocks disjoint => concat == sum; grad_scale=None — see above),
-                # feeding Q's split-backward on the gather side.
-                attn_output = split_forward_gather_backward(
-                    attn_output, kv_group, dim=seq_dim_index,
-                    split_sizes=_kv_split_sizes, grad_scale=None,
-                )
-            attn_output = all_to_all(
-                attn_output, ps.get_ulysses_group(), scatter_dim=seq_dim_index, gather_dim=head_dim_index
-            )
-
-        if use_npu_fusion_fa:
-            if input_layout in ["BNSD"]:
-                attn_output = attn_output.transpose(1, 2)
-
-        return attn_output, None
+    return attn_output, None
 
 
 def apply_transformers_attention_patch():

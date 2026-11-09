@@ -20,10 +20,6 @@ from fsdp_training.log import print_rank
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Delegate FSDP/HSDP wrapping, prefetch and parameter pregather
-# to FSDPTurbo. Keep these function signatures as the new-repository compatibility
-# facade so TrainEngine and Checkpointer do not need to change together.
-
 
 def pregather_fsdp_params(model: torch.nn.Module):
     """

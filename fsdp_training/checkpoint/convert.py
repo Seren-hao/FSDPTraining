@@ -268,7 +268,7 @@ class Qwen35WeightTransformPipeline(WeightTransformPipeline):
                 dcp_key=dcp_key,
             )
 
-        # TODO: Permute fused MoE weights:
+        # NOTE: Permute fused MoE weights:
         # Since `permute` is currently implemented on the operator side,
         # it will not be performed here; a better implementation approach will be introduced later.
         # experts.gate_up_proj [E, 2I, H] -> [E, H, 2I]
@@ -304,7 +304,7 @@ class Qwen35WeightTransformPipeline(WeightTransformPipeline):
                 dcp_key=key,
             )
 
-        # TODO: Permute fused MoE weights:
+        # NOTE: Permute fused MoE weights:
         # Since `permute` is currently implemented on the operator side,
         # it will not be performed here; a better implementation approach will be introduced later.
         # experts.gate_up_proj [E, H, 2I] -> [E, 2I, H]

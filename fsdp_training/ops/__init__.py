@@ -9,10 +9,6 @@ from .fully_shard.fully_shard import apply_fully_shard_patch
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): The retained Qwen3.5 GDN/FlashAttention/FSDP patches are a
-# bootstrap implementation only. Resolve equivalent operators from FSDPTurbo's
-# op registry first, and keep local kernels solely as an explicit fallback.
-
 
 def apply_ops_patch():
     apply_transformers_attention_patch()

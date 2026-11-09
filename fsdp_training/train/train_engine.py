@@ -31,10 +31,6 @@ from fsdp_training.utils.device import prime_cpu_affinity_binding
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Keep the training loop owned by the new repository. Replace
-# only pregather, gradient-sync and clip-grad helpers with FSDPTurbo training
-# primitives after their state/checkpoint semantics are aligned.
-
 
 class TrainEngine:
     """Training engine that manages the main training loop and operations."""

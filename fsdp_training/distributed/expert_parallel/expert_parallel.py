@@ -6,9 +6,6 @@ from typing import Callable
 
 import torch
 
-# TODO(FSDPTurbo): EP is not enabled by the Qwen3.5-27B dense configuration.
-# Before enabling it in the new repository, route dispatch and device-mesh setup
-# through FSDPTurbo instead of extending this implementation.
 from torch.distributed import DeviceMesh
 from torch.distributed.tensor import Shard, DTensor, Replicate, distribute_tensor, distribute_module
 

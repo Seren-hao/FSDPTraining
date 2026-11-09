@@ -19,9 +19,6 @@ from fsdp_training.utils.device import get_device_type
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Switch the distributed norm reduction implementation to
-# fsdp_turbo.training.clip_grads while preserving this call signature for TrainEngine.
-
 
 def clip_grad_norm(
     model, max_norm: float, norm_type: float = 2.0, error_if_nonfinite: bool = False, foreach: bool | None = None,

@@ -16,10 +16,6 @@ from fsdp_training.utils.decorators import Singleton
 
 logger = logging.getLogger(__name__)
 
-# TODO(FSDPTurbo): Replace this mesh/group implementation with
-# fsdp_turbo.distributed.parallel_state after its accessor names and mesh
-# dimensions are compatible with the interfaces consumed by Trainer/Data/Checkpoint.
-
 
 def get_last_mesh_dim(mesh_shape):
     last_mesh = torch.distributed.get_world_size()

@@ -4,10 +4,6 @@ from typing import Optional, List, Tuple
 import torch
 import torch.distributed as dist
 
-# TODO(FSDPTurbo): Replace Ulysses/KV-all-gather/ring communication primitives
-# with fsdp_turbo.distributed.context_parallel. Function signatures are retained
-# temporarily because the vendored Transformers Qwen3.5 model calls them directly.
-
 from .utils import cal_split_sizes, reorder_output, cal_split_sizes_multi
 from ...distributed.parallel_state import get_parallel_state
 

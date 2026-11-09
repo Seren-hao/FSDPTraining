@@ -316,7 +316,7 @@ def ep_chunkmoe_forward(
     activation: Optional[Callable] = None,
     ep_plan: Optional[EPPlanConfig] = None,
 ) -> torch.Tensor:
-    # todo：add skip_moe_pad_tokens & ep_balance_strategy
+    # NOTE：add skip_moe_pad_tokens & ep_balance_strategy
     if FORCE_EP_BALANCE:
         selected_experts = force_ep_balance(num_experts, selected_experts)
     if routing_weights.size() != selected_experts.size():
