@@ -1,4 +1,3 @@
-import logging
 from functools import wraps
 from typing import Optional
 
@@ -8,10 +7,7 @@ import torch.nn.functional as F
 from fsdp_training.utils.constants import AVG_PER_STEP_TOKEN_NUM
 from fsdp_training.distributed.parallel_state import get_parallel_state
 from fsdp_training.distributed.context_parallel.communication import split_forward_gather_backward_with_cp
-from fsdp_training.log import print_rank
 
-
-logger = logging.getLogger(__name__)
 
 
 def fixed_cross_entropy(
@@ -47,41 +43,6 @@ def fixed_cross_entropy(
     return loss
 
 
-def calculate_chunk_size(batch_size: int, total_size: int) -> int:
-    """
-    Calculate dynamic Chunk Size to ensure batch_size * chunk_size ≤ total size,
-    where chunk_size is the largest power of two not exceeding the theoretical maximum value.
-
-    Args:
-        batch_size (int): Input batch size
-
-        total_size (int): Upper limit of total tokens (batch_size * chunk_size),
-            typically configured as the maximum token capacity of the device (e.g., 4096/8192 tokens).
-
-    Returns:
-        int: Dynamic Chunk Size that meets the requirements, returns 1 by default (when input is invalid)
-    """
-    if batch_size <= 0 or total_size <= 0:
-        print_rank(logger.info, f'Batch size={batch_size} or total size={total_size} must be a positive integer!')
-        return 1
-    if batch_size >= total_size:
-        print_rank(logger.info, f'Batch size={batch_size} exceeds total size={total_size}!')
-        return 1
-
-    max_possible_chunk_size = total_size // batch_size
-
-    if max_possible_chunk_size == 0:
-        print_rank(logger.info, f'No valid Chunk Size for batch size batch_size={batch_size}!')
-        return 1
-
-    max_power_of_two_chunk_size = 1 << (max_possible_chunk_size.bit_length() - 1)
-
-    if max_power_of_two_chunk_size > max_possible_chunk_size:
-        max_power_of_two_chunk_size = max_power_of_two_chunk_size >> 1  # Right shift by 1 bit = divide by 2
-
-    return max_power_of_two_chunk_size
-
-
 def get_loss_func_params(
     labels,
     loss_type,
@@ -90,15 +51,10 @@ def get_loss_func_params(
     is_mtp=False,
     **kwargs
 ):
-    bs = labels.shape[0]
-    total_chunk_size = kwargs.get('total_chunk_size', None)
-    if total_chunk_size:
-        chunk_size = calculate_chunk_size(bs, total_chunk_size)
     labels = F.pad(labels, (0, 1), value=ignore_index)
     # Shift labels to match the input sequence for next-token prediction.
     shift_labels = labels[..., 1:].contiguous()
 
-    # Create a mask to identify valid tokens (typically > -1 means non-special tokens)
     loss_mask = shift_labels > -1
 
     # Retrieve loss_type arguments to determine loss reduction behavior.
@@ -120,7 +76,7 @@ def get_loss_func_params(
             if ps.is_cp_enable():
                 alpha = split_forward_gather_backward_with_cp(alpha, dim=1)
         else:
-            # Compute per-sample loss: alpha scales each sample by total valid tokens in the batch.
+            # Average each sample's valid-token loss, then average over the original batch.
             alpha = loss_mask.sum(1) * loss_mask.shape[0]  # shape: [batch_size]
         reduction = "none"  # Keep per-token losses for sample-wise aggregation.
     elif loss_type == "per_token_loss":
@@ -152,28 +108,6 @@ def get_loss_func_params(
         shift_labels = pad_tensor_to_group(shift_labels, cp_group, dim=1, pad_value=ignore_index)
         shift_labels = split_tensor_to_group(shift_labels, cp_group, dim=1)
 
-    if chunk_size:
-        # Split shifted labels into chunks along the sequence dimension for memory-efficient processing.
-        bs = shift_labels.shape[0]
-        chunk_labels = torch.split(shift_labels, chunk_size, dim=1)
-
-        # Each token has its own coefficient.
-        if alpha.ndim >= 2 and alpha.shape[1] > 1:
-            alpha = torch.split(alpha.view(bs, -1), chunk_size, dim=1)
-
-        # Prepare keyword arguments for each chunk to be passed to the chunked loss function.
-        loss_func_kwargs = [
-            {
-                "shift_labels": chunk_labels[i],
-                "ignore_index": ignore_index,
-                "reduction": reduction,
-                "alpha": alpha[i].view(-1) if isinstance(alpha, (list, tuple)) else alpha,
-                "chunk_size": chunk_size,
-            }
-            for i in range(len(chunk_labels))
-        ]
-        return loss_func_kwargs
-
     loss_func_kwargs = [
         {
             "shift_labels": shift_labels,
@@ -195,10 +129,10 @@ def build_loss_func(
     is_mtp=False,
     **kwargs
 ):
+    """Build a batch loss; chunk_size is a positive total-token limit, not a sequence length."""
     outer_labels = kwargs.get("labels", None)
     _kwargs = {}
     _kwargs[AVG_PER_STEP_TOKEN_NUM] = kwargs.get(AVG_PER_STEP_TOKEN_NUM, None)
-    _kwargs['total_chunk_size'] = kwargs.get('total_chunk_size', None)
     _kwargs['cu_seqlens'] = kwargs.get('cu_seqlens', None)
     if vocab_tile_size is not None:
         # CCE path: vocab-tile streaming + 2D tile fused kernel + dual-stream pipelining
@@ -209,19 +143,7 @@ def build_loss_func(
             raise NotImplementedError(
                 f"CCE loss currently only supports loss_type='default'/'per_token_loss', got '{loss_type}'"
             )
-        if kwargs.get('total_chunk_size', None):
-            raise ValueError(
-                "chunkloss_plan.impl_type='cce' is mutually exclusive with enable_dynamic_chunk_loss: "
-                "please enable only one chunk loss implementation."
-            )
-
         from fsdp_turbo.memory.chunk_loss.chunkloss_cce_fused import chunk_loss_cce_fused
-
-        # CCE does token chunking via vocab tiles internally, so it must never re-enter
-        # get_loss_func_params' token-chunk branch. Other loss paths (e.g. dynamic chunk
-        # loss) may have injected total_chunk_size / cu_seqlens into _kwargs; strip them
-        # so they cannot override the chunk_size=None passed below.
-        _cce_kwargs = {k: v for k, v in _kwargs.items() if k not in ("total_chunk_size", "cu_seqlens")}
 
         def loss_func(hidden_states, head_weight, head_bias, labels=None):
             if head_bias is not None:
@@ -230,9 +152,9 @@ def build_loss_func(
             if labels is None:
                 raise ValueError("labels must be provided either in build_loss_func or in loss_func call.")
             # Reuse get_loss_func_params to get shift_labels/alpha/ignore_index
-            # Pass chunk_size=None to avoid token chunking (CCE uses vocab tile internally)
+            # CCE already flattens and chunks tokens internally; pass aligned, unsplit targets.
             loss_func_kwargs = get_loss_func_params(
-                labels, loss_type, ignore_index, chunk_size=None, is_mtp=is_mtp, **_cce_kwargs,
+                labels, loss_type, ignore_index, chunk_size=None, is_mtp=is_mtp, **_kwargs,
             )
             shift_labels = loss_func_kwargs[0]["shift_labels"]
             alpha = loss_func_kwargs[0]["alpha"]  # scalar (loss_mask.sum() or avg tokens)
@@ -245,7 +167,7 @@ def build_loss_func(
             # Autograd automatically handles gradient scaling for / alpha during backward
             return loss / alpha
 
-    elif chunk_size or kwargs.get('total_chunk_size', None):
+    elif chunk_size is not None:
         from fsdp_turbo.memory.chunk_loss.chunk_loss import chunk_loss, calculate_lm_loss
 
         # Return a closure that computes the chunked language modeling loss using the prepared config.

@@ -87,7 +87,7 @@ python -m pip install -e ../FSDPTurbo
 - 图像输入由 Turbo processor 组织为嵌套的 `ImageInput` 列表；本仓 `move_to_device` 原样保留该列表，由 Turbo 模型搬运内部 Tensor，无需模型声明图像透传字段。
 - `model.model_name_or_path`：模型/tokenizer 目录。
 - `model.config_path`：显式指定 Turbo 架构参数 JSON。
-- `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek 底层调用 Turbo 的分块输出头，保持 `features.loss_cfg.loss_type: raw`。`chunkloss_plan.apply_module` 设置为 `model.head`，`chunk_size` 为正整数（示例为 512），`impl_type` 仅支持 `legacy`，暂不支持 `features.enable_dynamic_chunk_loss` 或 CCE。旧的 `model.chunk_loss`、`model.chunk_loss_size` 配置应删除。
+- `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek 底层调用 Turbo 的分块输出头，保持 `features.loss_cfg.loss_type: raw`。`chunkloss_plan.apply_module` 设置为 `model.head`，`chunk_size` 为正整数（示例为 512），表示每个 chunk 中的 token 数量上限；`impl_type` 仅支持 `legacy`，暂不支持 CCE。旧的 `model.chunk_loss`、`model.chunk_loss_size` 配置应删除。
 - `features.recompute`：开启本仓的 FFN 重计算，`features.recompute_plan.apply_modules` 仅支持 `model.layers.{*}.ffn` 或指定层的 FFN，不能覆盖整层或注意力。
 - 优化器和学习率调度统一使用 `training.optimizer`、`lr`、`lr_decay_style`、`lr_warmup_ratio`、`lr_min` 等通用配置。没有 Host Engram 表时保持原有优化器流程；存在时，通用构建器排除 Host 表后构建 dense 优化器（保留参数分组、EP 和学习率缩放），由本仓 `MultiOptimizer` 组合 dense 优化器与 Turbo `ActiveRowAdam`，传入 Host 表缓存的稀疏梯度并管理梯度清理。Training 的 `ModelState` 保存模型权重、Host 表及元数据，`OptimizerState` 保存普通和稀疏优化器状态。scheduler 走通用 `MultiLRScheduler` 分支，按相同的 warmup/decay 规则调度各子优化器，以 `dense`、`engram_sparse` 为键保存状态；不再读取旧的 `model_optimizer` checkpoint、scheduler 列表格式或数字键格式。
 - 分块 loss 和 FFN 重计算当前要求关闭 CP。分块 loss 不能与覆盖 `model.head`、`model` 或根模块的激活卸载配置同时使用。有标签时分块模式只返回 loss，`logits` 为 `None`。

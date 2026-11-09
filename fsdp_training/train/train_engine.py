@@ -150,8 +150,6 @@ class TrainEngine:
         chunk_size = plan.chunk_size
         vocab_tile_size = plan.vocab_tile_size
 
-        if args.features.enable_dynamic_chunk_loss:
-            batch_data['total_chunk_size'] = plan.total_chunk_size
         loss_func = build_loss_func(args.features.loss_cfg.loss_type, chunk_size=chunk_size, vocab_tile_size=vocab_tile_size, **batch_data)
 
         if hasattr(self.model, "loss_function"):

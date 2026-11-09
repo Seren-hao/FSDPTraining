@@ -244,13 +244,10 @@ class FeaturesApplier:
 
     def apply_chunkloss(self, model):
         plan = self.config.chunkloss_plan
-        if self.config.enable_chunk_loss:
-            setattr(model, "enable_chunk_loss", True)
-            setattr(model, "chunk_size", plan.chunk_size)
-        elif self.config.enable_dynamic_chunk_loss:
-            setattr(model, "enable_dynamic_chunk_loss", True)
-        else:
+        if not self.config.enable_chunk_loss:
             return
+        setattr(model, "enable_chunk_loss", True)
+        setattr(model, "chunk_size", plan.chunk_size)
 
         from fsdp_turbo.memory.chunk_loss.chunkloss_lm_head import apply_chunkloss_module, get_chunkloss_module
 

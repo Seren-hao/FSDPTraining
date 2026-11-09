@@ -142,14 +142,9 @@ class ChunkLossPlanConfig(BaseArguments):
     )
     chunk_size: Optional[int] = field(
         default=None,
-        metadata={"help": "Chunk size. Legacy (impl_type='legacy'): token-chunk size along seq, "
-                          "None falls back to 1024. CCE (impl_type='cce'): reused as the outer "
-                          "seq_chunk_size, None passes through to the kernel as single segment "
-                          "(no seq chunking)."},
-    )
-    total_chunk_size: int = field(
-        default=4096,
-        metadata={"help": "Size of total chunk loss"},
+        metadata={"help": "Maximum total tokens per chunk after merging batch and sequence dimensions; "
+                          "any positive integer is supported. Legacy: None defaults to 1024. "
+                          "CCE: None leaves token chunking to the kernel."},
     )
     impl_type: Literal["legacy", "cce"] = field(
         default="legacy",
@@ -159,7 +154,6 @@ class ChunkLossPlanConfig(BaseArguments):
         default=4096,
         metadata={"help": "Vocab tile size for CCE loss"},
     )
-
 
 class LossArguments(BaseArguments):
     loss_type: Optional[str] = field(
@@ -268,10 +262,6 @@ class FeatureArguments(BaseArguments):
         default=False,
         metadata={"help": "Whether apply chunkloss for loss compute"},
     )
-    enable_dynamic_chunk_loss: bool = field(
-        default=False,
-        metadata={"help": "Whether apply dynamic chunkloss for loss compute"},
-    )
     chunkloss_plan: ChunkLossPlanConfig = field(default_factory=ChunkLossPlanConfig)
 
     enable_activation_offload: bool = field(
@@ -317,6 +307,7 @@ class FeatureArguments(BaseArguments):
                           "with a one-time warning (silently on non-FSDP paths); torch versions "
                           "without the patched post_backward keep the feature off."}
     )
+
 
     # Field normalization for the chunk loss plan. This is the single authority that
     # owns enable/disable and impl-specific normalization for chunkloss_plan:
