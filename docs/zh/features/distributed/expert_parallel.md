@@ -1,6 +1,6 @@
 # FSDP2 专家并行（EP）配置
 
-FSDPTraining 的专家并行使用 **FSDPTurbo** 实现。[训练侧调用入口](../../../fsdp_training/distributed/torch_parallelize.py)从以下模块导入 EP 和专家 FSDP（EFSDP）函数，并传入并行设备网格及配置：
+FSDPTraining 的专家并行使用 **FSDPTurbo** 实现。[训练侧调用入口](../../../../fsdp_training/distributed/torch_parallelize.py)从以下模块导入 EP 和专家 FSDP（EFSDP）函数，并传入并行设备网格及配置：
 
 ```python
 from fsdp_turbo.distributed.expert_parallel.expert_parallel import expert_parallelize_modules
@@ -9,7 +9,7 @@ from fsdp_turbo.distributed.expert_parallel.expert_fully_shard_parallel import e
 
 EP 原理、dispatcher、模型结构要求及负载均衡实现见 [FSDPTurbo 专家并行文档](https://gitcode.com/Ascend/FSDPTurbo/blob/main/docs/zh/features/expert_parallel.md)。对应实现为 [expert_parallel.py](https://gitcode.com/Ascend/FSDPTurbo/blob/main/fsdp_turbo/distributed/expert_parallel/expert_parallel.py) 和 [expert_fully_shard_parallel.py](https://gitcode.com/Ascend/FSDPTurbo/blob/main/fsdp_turbo/distributed/expert_parallel/expert_fully_shard_parallel.py)。
 
-本文说明 FSDPTraining 的 [parallel_args.py](../../../fsdp_training/params/parallel_args.py) 中 EP 参数的配置方法。**FSDPTraining 使用训练 YAML 的 `parallel` 段**；阅读 Turbo 文档时，应将其示例中的 `distributed` 段对应到这里的 `parallel` 段，并以本仓库的参数默认值为准。
+本文说明 FSDPTraining 的 [parallel_args.py](../../../../fsdp_training/params/parallel_args.py) 中 EP 参数的配置方法。**FSDPTraining 使用训练 YAML 的 `parallel` 段**；阅读 Turbo 文档时，应将其示例中的 `distributed` 段对应到这里的 `parallel` 段，并以本仓库的参数默认值为准。
 
 ## 配置示例
 
@@ -72,7 +72,7 @@ parallel:
 | `enable_ep_balance` | `false` | 开启 Turbo EP 负载均衡；配置校验仅允许搭配 `all2all` 或 `allgather`。 |
 | `max_dup_experts_num` | `2` | 开启负载均衡时，每个 EP rank 的冗余专家数量上限，必须非负。 |
 
-`gradient_divide_factor` 未指定时，训练侧先取 `world_size`；若当前 PyTorch 的 `FSDPModule` 不提供 `set_gradient_divide_factor`，则再除以实际专家数据并行组规模，兼容旧的梯度缩放接口。逻辑见 [apply_ep_modules](../../../fsdp_training/distributed/torch_parallelize.py)。
+`gradient_divide_factor` 未指定时，训练侧先取 `world_size`；若当前 PyTorch 的 `FSDPModule` 不提供 `set_gradient_divide_factor`，则再除以实际专家数据并行组规模，兼容旧的梯度缩放接口。逻辑见 [apply_ep_modules](../../../../fsdp_training/distributed/torch_parallelize.py)。
 
 ### ChunkMoE 配置
 

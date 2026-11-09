@@ -14,7 +14,7 @@ FSDPTraining 通过 `parallel.ulysses_parallel_size` 开启 Ulysses。训练框�
 2. **计算注意力**：在 Ulysses 注意力层，第一次 All-to-All 将 Q、K、V 从“局部序列、全部注意力头”转换为“完整序列、部分注意力头”。各进程据此计算自己负责的注意力头；第二次 All-to-All 将输出转换回“局部序列、全部注意力头”。GQA 的 K/V 头在不能直接按组切分时，由实现按需扩展后再交换。
 3. **计算 loss 与梯度**：语言模型 loss 使用完整标签进行一次 shift，再按 CP 分片对齐本地 logits。各进程的有效 token loss 汇总为全局 loss；反向传播按实现补偿 FSDP 对 CP 进程的梯度平均。开启 Chunk Loss 时，汇总发生在本地分块 loss 计算之后。
 
-![Ulysses 将序列分片与注意力头分片通过两次 All-to-All 互相转换的示意图](./ulysses.png)
+![Ulysses 将序列分片与注意力头分片通过两次 All-to-All 互相转换的示意图](../../figures/ulysses/ulysses.png)
 
 图源：[DeepSpeed-Ulysses 官方文章](https://github.com/deepspeedai/DeepSpeed/blob/master/blogs/deepspeed-ulysses/README.md)（[原图文件](https://github.com/deepspeedai/DeepSpeed/blob/master/blogs/deepspeed-ulysses/media/image3.png)）。图中的 `N` 为完整序列长度，`d` 为隐藏维度，`P` 为 Ulysses 进程数；示意图以 `P=4` 展示。左侧每个进程持有约 `N/P` 的序列，中间每个进程计算完整序列的一部分注意力头，右侧恢复为局部序列输出。
 

@@ -45,9 +45,9 @@ FSDPTraining使用FSDP2作为分布式后端，并通过FSDPTurbo扩展序列并
 | 特性 | 归属 | 说明 |
 | --- | --- | --- |
 | FSDP2 | FSDPTraining | 对模型参数、梯度和优化器状态进行分片，在保持PyTorch原生编程方式的同时降低单卡显存占用。 |
-| 序列并行 | FSDPTurbo | 提供Ulysses Context Parallel，将长序列沿序列维切分到不同设备。使用方法参见 [Ulysses Context Parallel](features/ulysses%20context_parallel.md)。 |
-| 专家并行与EFSDP | FSDPTurbo | 支持专家切分、专家参数分片，以及All-to-All、AllGather Dispatcher等MoE通信方式。使用方法参见 [专家并行](features/expert_parallel.md)。 |
-| MoE 并行优化 | FSDPTurbo | 支持专家负载均衡、Chunk MoE、通信计算重叠和专家重计算。相关说明参见 [专家负载均衡](features/ep_balance.md) 和 [分块专家计算](features/chunk_moe.md)。 |
+| 序列并行 | FSDPTurbo | 提供Ulysses Context Parallel，将长序列沿序列维切分到不同设备。使用方法参见 [Ulysses Context Parallel](features/distributed/ulysses%20context_parallel.md)。 |
+| 专家并行与EFSDP | FSDPTurbo | 支持专家切分、专家参数分片，以及All-to-All、AllGather Dispatcher等MoE通信方式。使用方法参见 [专家并行](features/distributed/expert_parallel.md)。 |
+| MoE 并行优化 | FSDPTurbo | 支持专家负载均衡、Chunk MoE、通信计算重叠和专家重计算。相关说明参见 [专家负载均衡](features/distributed/ep_balance.md) 和 [分块专家计算](features/distributed/chunk_moe.md)。 |
 
 ## 加速特性
 

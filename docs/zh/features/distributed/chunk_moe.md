@@ -17,7 +17,7 @@
 
 下图以相邻两个chunk（`c`为当前块，`n = c + 1`为下一块）为例，展示`forward_pair`内的计算流与异步All-to-All通信流：
 
-<img src="../figures/chunk_moe/chunk_pair_overlap.png" alt="Chunk MoE相邻chunk的通信与计算重叠时序" width="100%"/>
+<img src="../../figures/chunk_moe/chunk_pair_overlap.png" alt="Chunk MoE相邻chunk的通信与计算重叠时序" width="100%"/>
 
 - 当前块的专家计算`Expert(c)`掩盖下一块的分发通信`Dispatch(n)`。
 - 下一块的专家计算`Expert(n)`掩盖当前块的回收通信`Combine(c)`。
