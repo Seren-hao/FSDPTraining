@@ -14,6 +14,7 @@ FSDPTraining是面向昇腾平台的大模型端到端训练最佳实践项目�
 
 ---
 
+- [Nov. 9, 2026]: 🚀 [MiniMax-H3 模型支持] 【beta】
 - [Oct. 30, 2026]: 🚀 Qwen3.5 模型支持 【beta】
 - [Oct. 30, 2026]: 🚀 DeepSeek-V4.1 模型支持 【beta】
 
