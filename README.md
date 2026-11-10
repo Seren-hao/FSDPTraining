@@ -84,11 +84,23 @@ FSDPTraining/
 
 ### 安装
 
----
+在Linux昇腾NPU服务器上，按 [源码安装指南](docs/zh/getting_started/install_guide.md) 准备环境和依赖，再安装本项目：
+
+```bash
+git clone https://gitcode.com/Ascend/FSDPTraining.git
+cd FSDPTraining
+python -m pip install -e .
+```
 
 ### 快速上手
 
----
+Toy示例使用单机两张昇腾NPU运行20步训练，无需下载权重或数据集。根据实际环境调整启动脚本中的CANN路径和通信端口后，在仓库根目录执行：
+
+```bash
+bash -o pipefail examples/toy/finetune_toy.sh
+```
+
+详细步骤和结果检查参见 [快速入门指南](docs/zh/getting_started/quick_start.md)。
 
 ## 训练方案与特性
 
