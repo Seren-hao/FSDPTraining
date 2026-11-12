@@ -9,6 +9,7 @@ from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard, CPUOffloadPolicy
 from torch.nn.parallel import DistributedDataParallel as DDP
 
+from fsdp_training import envs
 from fsdp_training.utils.str_match import module_name_match
 from fsdp_training.distributed.parallel_state import get_parallel_state
 from fsdp_training.params.parallel_args import FSDPPlanConfig, EPPlanConfig
@@ -95,6 +96,15 @@ def fully_shard_parallel_modules(model: torch.nn.Module, fsdp_mesh: DeviceMesh, 
         or "2.10.0" in torch.__version__
     )
 
+    use_pytorch_native = envs.get("MM_FSDP_BACKEND") == "pytorch"
+    shard_module = fully_shard
+    if use_pytorch_native:
+        from torch.distributed.fsdp import OffloadPolicy
+        from fsdp_turbo.distributed.fine_grained_fully_shard import get_fsdp_strategy
+
+        # Native PyTorch versions may not support an external hook_module.
+        shard_module = get_fsdp_strategy("native").get_unified_fully_shard_fn()
+
     # Get modules and parameters that should be ignored for FSDP
     ignored_modules, ignored_params = get_ignored_modules(model, fsdp_plan)
     # Get modules that should have FSDP applied
@@ -106,6 +116,8 @@ def fully_shard_parallel_modules(model: torch.nn.Module, fsdp_mesh: DeviceMesh, 
     cpu_offload = None
     if fsdp_plan.cpu_offload:
         cpu_offload = CPUOffloadPolicy(pin_memory=True)
+    elif use_pytorch_native:
+        cpu_offload = OffloadPolicy()
     config = {'mesh': fsdp_mesh, 'ignored_params': ignored_params, "reshard_after_forward": fsdp_plan.reshard_after_forward, "offload_policy": cpu_offload}
     config["mp_policy"] = get_mixprecision_policy(fsdp_plan)
 
@@ -116,19 +128,19 @@ def fully_shard_parallel_modules(model: torch.nn.Module, fsdp_mesh: DeviceMesh, 
                 for submodule in module.values():
                     hook_module = find_hook_module(submodule, hook_modules)
                     if hook_module is None:
-                        fully_shard(submodule, **config)
+                        shard_module(submodule, **config)
                     else:
-                        fully_shard(submodule, hook_module=hook_module, **config)
+                        shard_module(submodule, hook_module=hook_module, **config)
     # Apply FSDP to specific child modules before to the entire model
     for module in fsdp_modules:
         hook_module = find_hook_module(module, hook_modules) if use_hook_module else None
         if hook_module is None:
-            fully_shard(module, **config)
+            shard_module(module, **config)
         else:
-            fully_shard(module, hook_module=hook_module, **config)
+            shard_module(module, hook_module=hook_module, **config)
 
     # Apply FSDP to the entire model
-    fully_shard(model, **config)
+    shard_module(model, **config)
 
     return model
 
@@ -433,7 +445,7 @@ def set_modules_to_prefetch(
     # Initialize a list of OrderedDicts to group modules by their application order
     wrapped_modules: List[Dict[torch.nn.Module]] = [OrderedDict() for _ in range(len(fsdp_plan.apply_modules))] # [hook_module/default_hook_module: List(torch.nn.Module)]
     # Get E-FSDP modules if EP plan is provided
-    efsdp_modules = get_efsdp_modules(model, ep_plan) if ep_plan else []
+    efsdp_modules = get_efsdp_modules(model, ep_plan) if ep_plan and ep_plan.enable_efsdp_prefetch else []
 
     order_num = 0
     # --- Phase 1: Traverse the model to group modules by their hook/order ---

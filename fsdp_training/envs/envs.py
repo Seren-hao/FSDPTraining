@@ -41,6 +41,13 @@ def _register(
     )
 
 
+_register(
+    name="MM_FSDP_BACKEND",
+    default="training",
+    choices=("training", "pytorch"),
+    description="Use Training's FSDP patch or the unpatched PyTorch FSDP2 backend.",
+)
+
 # Launcher-provided distributed context.
 _register(
     name="NON_MEGATRON",

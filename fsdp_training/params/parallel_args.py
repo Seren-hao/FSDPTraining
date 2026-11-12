@@ -25,6 +25,9 @@ class FSDPPlanConfig(BaseArguments):
     # prefetch settings
     num_to_forward_prefetch: Optional[int] = 0
     num_to_backward_prefetch: Optional[int] = 0
+    # Turbo reads this field for expert prefetch. Training does not install
+    # the MoE-input gradient hooks, so only the standard scheduling is supported.
+    backward_prefetch_on_moe_input: Literal[False] = False
 
     # pregather settings
     pregather: bool = False
@@ -57,6 +60,7 @@ class EPPlanConfig(BaseArguments):
     # Gradient divide factor for expert HSDP. When unset (None) it is
     # computed in the config validation as ep * edp * efsdp.
     gradient_divide_factor: Optional[float] = None
+    enable_efsdp_prefetch: bool = True
     use_fused_ops: bool = True
     use_swiglu: bool = True
 

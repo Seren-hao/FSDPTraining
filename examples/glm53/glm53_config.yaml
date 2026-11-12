@@ -1,0 +1,133 @@
+# GLM53 scratch pretraining. The model path supplies config/tokenizer.
+parallel:
+  fully_shard_parallel_size: 16
+  tensor_parallel_size: 1
+  expert_parallel_size: 4
+  expert_fully_shard_parallel_size: 4
+  fsdp_plan:
+    fsdp_implementation: native
+    apply_modules:
+      - model.embed_tokens
+      - model.layers.{*}
+      - lm_head
+    reshard_after_forward: true
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    hook_modules: ['model.layers.{*}']
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ep_plan:
+    apply_modules: ['model.layers.{*}.mlp.experts']
+    apply_efsdp_modules: ['model.layers.{*}.mlp.experts']
+    gradient_divide_factor: 16
+    dispatcher: domino
+    enable_efsdp_prefetch: false
+    use_fused_ops: true
+
+model:
+  model_id: glm53
+  model_name_or_path: &model_path ./ckpt/hf_path/GLM53-78L-16E
+  attn_implementation: eager
+  dtype: auto
+  indexer_loss_coeff: 0.2
+
+data:
+  dataset_param:
+    dataset_type: indexed_text
+    basic_parameters:
+      dataset: ./data/glm53/train_text_document
+      # Common prefix of the cached document, sample and shuffle index files.
+      index_cache_prefix: ./data/glm53/cache/GPTDataset_indices/example-GPTDataset
+      cutoff_len: 4096
+      stage: pretrain
+    preprocess_parameters:
+      model_name_or_path: *model_path
+  dataloader_param:
+    dataloader_mode: sampler
+    sampler_type: ContiguousBatchSampler
+    num_workers: 8
+    pin_memory: true
+    shuffle: false
+    drop_last: true
+    enable_preload: false
+
+features:
+  loss_cfg:
+    loss_type: raw
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: lm_head
+    impl_type: legacy
+    chunk_size: 512 # Sequence positions per sample for GLM53.
+  recompute: true
+  recompute_plan:
+    apply_modules: ['model.layers.{*}']
+    flatten_inputs: false
+    op_replay_scopes:
+      - name: activation_replay
+        apply_modules: ['model.layers.{*}.self_attn']
+        cache_ops:
+          - npu.npu_fusion_attention.default
+          - npu.npu_sparse_lightning_indexer_grad_kl_loss.default
+  enable_activation_offload: true
+  activation_offload_plan:
+    impl: stash
+    apply_modules: ['model.layers.{*}']
+  swap_plan:
+    capacity_mb: 5120.0
+    keep_rate: 0.5
+    enable_prefetch: true
+    cpu_arena_slab_size_mb: 256.0
+  enable_quantization: true
+  quantization_plan:
+    quant_recipe: mxfp8
+    quant_format: E4M3
+    block_size: 32
+    converters: [quantize.linear.mx, quantize.moe.mx]
+    quant_apply_modules: ['model.layers.{*}']
+    quant_ignored_modules: ['*lm_head', '*gate', '*.indexer.*', '*kv_b_proj']
+    quant_gmm: true
+    enable_fsdp_low_precision_all_gather: false
+
+training:
+  micro_batch_size: 2
+  gradient_accumulation_steps: 2
+  train_iters: 10000
+  seed: 5678
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: false
+  lr: 1.25e-6
+  lr_min: 1.25e-7
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.99
+  adam_eps: 1.0e-8
+  clip_grad: 1.0
+  clip_grad_foreach: true
+  save_interval: 0
+  plugin:
+    - fsdp_training/models/glm53
+    - fsdp_training/data/datasets/indexed_text
+
+# 工具配置
+tools:
+  profile:
+    enable: false
+    profile_type: static
+    ranks: [0]
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: false
+      with_cpu: true
+      save_path: ./profiling
+      start_step: 10
+      end_step: 11
+      data_simplification: false
+      aic_metrics_type: PipeUtilization
+      analyse_flag: false

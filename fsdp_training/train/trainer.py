@@ -217,6 +217,9 @@ class Trainer:
         """
         args = self.args
         model = self.get_foundation_model() if model_provider is None else model_provider()
+        configure_accumulation = getattr(model, "configure_gradient_accumulation", None)
+        if callable(configure_accumulation):
+            configure_accumulation(args.training.gradient_accumulation_steps)
 
         # Apply LoRA adapters before FSDP2 sharding (if enabled)
         if args.training.lora.enable:
@@ -449,12 +452,11 @@ class Trainer:
             )
 
             if val_dataloader_param.get("sampler_type") in (
-                "BaseRandomBatchSampler", "SeedRandomBatchSampler"
+                "BaseRandomBatchSampler", "ContiguousBatchSampler", "SeedRandomBatchSampler"
             ):
                 raise ValueError(
-                    "Validation requires drop_last=False, but BaseRandomBatchSampler and "
-                    "SeedRandomBatchSampler do not support "
-                    "drop_last=False yet. Please use a sampler that supports keeping the tail batch for validation."
+                    "Validation requires a sampler that supports drop_last=False and keeps the tail batch. "
+                    f"Current sampler_type: {val_dataloader_param.get('sampler_type')!r}."
                 )
 
             val_build_dataloader = partial(

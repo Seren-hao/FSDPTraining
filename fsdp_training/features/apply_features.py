@@ -242,6 +242,10 @@ class FeaturesApplier:
         plan = self.config.chunkloss_plan
         if not self.config.enable_chunk_loss:
             return
+        configure_chunk_loss = getattr(model, "configure_chunk_loss", None)
+        if callable(configure_chunk_loss):
+            configure_chunk_loss(plan)
+            return
         setattr(model, "enable_chunk_loss", True)
         setattr(model, "chunk_size", plan.chunk_size)
 

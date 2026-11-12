@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import Optional, Dict, Any
 import numpy as np
 import torch
@@ -152,6 +153,22 @@ class BaseRandomBatchSampler(StatefulDistributedSampler):
         if state_dict[self._YIELDED] < 0:
             raise ValueError("Cannot load state_dict with negative yielded value")
         self.next_consumed_samples = state_dict[self._YIELDED]
+
+
+class ContiguousBatchSampler(BaseRandomBatchSampler):
+    """Read an already shuffled dataset in contiguous rank-local microbatches."""
+
+    def _iter_one_epoch(self) -> Iterator[list[int]]:
+        if self.shuffle or self.data_sharding or self.block_shuffle:
+            raise ValueError("ContiguousBatchSampler requires preordered data with no sampler shuffling or sharding.")
+        active_samples = self.total_samples - self.last_batch_size
+        if active_samples == 0:
+            raise ValueError("ContiguousBatchSampler requires at least one full distributed microbatch.")
+        start = self.consumed_samples % active_samples
+        for offset in range(start, active_samples, self.micro_batch_times_data_parallel_size):
+            rank_start = offset + self.rank * self.micro_batch_size
+            self.consumed_samples += self.micro_batch_times_data_parallel_size
+            yield list(range(rank_start, rank_start + self.micro_batch_size))
 
 
 class SeedRandomBatchSampler(BaseRandomBatchSampler):

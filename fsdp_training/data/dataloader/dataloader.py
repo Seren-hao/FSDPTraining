@@ -24,7 +24,11 @@ from torch.utils.data import DataLoader
 from torchdata.stateful_dataloader import StatefulDataLoader
 
 from fsdp_training.data.data_utils.utils import get_seed_worker
-from fsdp_training.data.dataloader.sampler import BaseRandomBatchSampler, SeedRandomBatchSampler
+from fsdp_training.data.dataloader.sampler import (
+    BaseRandomBatchSampler,
+    ContiguousBatchSampler,
+    SeedRandomBatchSampler,
+)
 from fsdp_training.data.datasets.lf.data_collator import resolve_data_collator
 from fsdp_training.utils.constants import GLOBAL_STEP_TOKEN_NUM, AVG_PER_STEP_TOKEN_NUM
 from fsdp_training.utils.device import get_device_type, get_torch_device, create_stream, get_current_stream, switch_to_specified_stream
@@ -138,6 +142,7 @@ def prepare_sampler_dataloader(
 
     sampler_classes = {
         "BaseRandomBatchSampler": BaseRandomBatchSampler,
+        "ContiguousBatchSampler": ContiguousBatchSampler,
         "SeedRandomBatchSampler": SeedRandomBatchSampler,
     }
     if sampler_type in sampler_classes:
