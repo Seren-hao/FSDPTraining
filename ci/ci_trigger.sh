@@ -24,7 +24,7 @@ EOF
 
 # 将 FSDPTurbo 包复制到本仓库。
 # 先固定到该commit id
-TURBO_REF="${TURBO_REF:-f29f435}"
+TURBO_REF="${TURBO_REF:-b595afa9329c008fae7235945206a41808000560}"
 cd "${WORKSPACE}"
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
 git -C FSDPTurbo checkout --quiet --detach "${TURBO_REF}"

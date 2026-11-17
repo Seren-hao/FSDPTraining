@@ -86,7 +86,7 @@ model:
   use_triton_inplace_rope: false # Turbo 的 DeepSeek CP 当前要求关闭 Triton RoPE
   use_fused_vision_flash_attn: false
   use_fused_clipped_swiglu: false
-  use_fused_engram: false # Engram 保持非融合实现
+  engram_gate_impl: eager # Engram 使用原生实现
 
 # ---------- 优化特性配置 ----------
 features:

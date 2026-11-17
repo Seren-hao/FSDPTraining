@@ -115,7 +115,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_triton_inplace_rope=getattr(config, "use_triton_inplace_rope", False),
             use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_fused_vision_flash_attn=getattr(config, "use_fused_vision_flash_attn", False),
-            use_fused_engram=getattr(config, "use_fused_engram", False),
+            engram_gate_impl=getattr(config, "engram_gate_impl", "eager"),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
         )
 
