@@ -3,8 +3,9 @@
 Docker 内创建、验收 CI Conda 环境。
 
 宿主机只使用标准库，不导入训练依赖。环境构建通过 conda run 选择环境并加载
-CANN，安装固定版本的 Torch、TorchNPU、Triton-Ascend，编译安装 FLA-NPU，
-再检查依赖及安装产物并导出清单。项目依赖由使用镜像的 CI 作业安装。
+CANN，安装固定版本的 Torch、TorchNPU、Triton-Ascend，再用 pip 安装预编译的
+FLA-NPU wheel，最后检查依赖及安装产物并导出清单。项目依赖由使用镜像的 CI
+作业安装。
 """
 
 import argparse
@@ -15,20 +16,29 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 from urllib.parse import urlsplit
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLATFORM = {"architecture": "aarch64", "os": "openeuler24.03", "npu": "910b"}
 REQUIRED_PACKAGES = ("torch", "torch-npu", "triton-ascend")
-# 固定 FLA 源码的 pyproject.toml 声明的构建依赖，以及 PyTorch 扩展编译所需 ninja。
-FLA_BUILD_PACKAGES = ("setuptools>=70.1", "wheel", "packaging", "psutil", "ninja", "cmake>=3.16")
+# 预编译 FLA-NPU wheel 的运行时依赖（与 wheel 的 Requires-Dist 一致），与核心包一次解析。
+FLA_RUNTIME_PACKAGES = ("pyyaml", "numpy", "decorator", "sympy", "scipy", "attrs",
+                        "protobuf", "psutil", "expecttest", "packaging")
 CONDA_CHANNELS = ("https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r")
 # 包管理只检查 Conda 内部依赖，不混入 CANN 附带的 Python 工具包。
 PIP = ("python", "-I", "-m", "pip")
 SAFE_NAME = re.compile(r"^ci_[A-Za-z0-9][A-Za-z0-9_-]*$")
 SAFE_VERSION = re.compile(r"^[0-9][A-Za-z0-9.+_-]*$")
+# FLA-NPU 的 wheel 项目名，如 flash-linear-attention-npu-a2 / -a3 / -a5。
+SAFE_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+# wheel 来源：release 取正式版索引（默认），daily 取每日构建索引，url 直接装给定的文件。
+FLA_INDEX_URLS = {
+    "release": "https://mirrors.huaweicloud.com/ascend/repos/pypi/",
+    "daily": "https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/",
+}
+FLA_KEYS = {"package", "version", "channel", "url", "soc"}
+FLA_REQUIRED_KEYS = {"package", "version", "soc"}
 
 
 # 配置读取与校验：仅使用标准库，不要求宿主机安装训练依赖。
@@ -107,12 +117,29 @@ def validate_environment(name, environment):
                 f"{name}: invalid version for {package}")
     fla = environment.get("fla")
     require(isinstance(fla, dict), f"{name}.fla must be an object")
-    validate_url(fla.get("repository"))
+    require(FLA_REQUIRED_KEYS <= set(fla) and set(fla) <= FLA_KEYS,
+            f"{name}.fla supports {', '.join(sorted(FLA_KEYS))} "
+            f"and requires {', '.join(sorted(FLA_REQUIRED_KEYS))}")
+    # package 是 wheel 项目名（按产品档位分区），version 是它的精确版本号，
+    # 由 pip 直接安装，不再从源码编译。
+    require(isinstance(fla.get("package"), str) and bool(SAFE_PACKAGE.fullmatch(fla["package"])),
+            f"{name}: invalid FLA package name")
     require(isinstance(fla.get("version"), str) and bool(SAFE_VERSION.fullmatch(fla["version"])),
             f"{name}: invalid FLA version")
-    # 提交号是源码版本选择，不做额外的源码或 wheel 哈希校验。
-    require(bool(re.fullmatch(r"[a-f0-9]{40}", str(fla.get("revision", "")))),
-            f"{name}: FLA revision must be a full Git commit ID")
+    channel = fla.get("channel", "release")
+    require(channel in (*FLA_INDEX_URLS, "url"),
+            f"{name}: FLA channel must be one of {', '.join(sorted((*FLA_INDEX_URLS, 'url')))}")
+    url = fla.get("url", "")
+    if channel == "url":
+        # 直链模式：GitHub Release 资产等，必须是本平台的 wheel 文件。
+        require(isinstance(url, str) and bool(url), f"{name}: FLA url is required when channel is url")
+        validate_url(url)
+        filename = urlsplit(url).path.rsplit("/", 1)[-1]
+        expected = f"{fla['package'].replace('-', '_')}-{fla['version']}"
+        require(filename.endswith(".whl") and filename.startswith(expected) and "aarch64" in filename,
+                f"{name}: FLA url must be {expected}-<tags>-aarch64.whl")
+    else:
+        require(not url, f"{name}: FLA url is only used when channel is url")
     require(fla.get("soc") == "ascend910b", f"{name}: FLA target must be ascend910b")
 
 
@@ -166,7 +193,9 @@ def print_configuration(config, stream=None):
     for name, environment in config["environments"].items():
         packages = ", ".join(f"{package}=={version}" for package, version in environment["packages"].items())
         print(f"  {name}: Python {environment['python']}; {packages}", file=stream)
-        print(f"    FLA-NPU {environment['fla']['version']}; target {environment['fla']['soc']}", file=stream)
+        fla = environment["fla"]
+        print(f"    FLA-NPU {fla['package']}=={fla['version']} "
+              f"({fla.get('channel', 'release')}); target {fla['soc']}", file=stream)
 
 
 def run(command, **kwargs):
@@ -174,14 +203,6 @@ def run(command, **kwargs):
     # 命令日志写入标准错误，标准输出留给命令本身的数据。
     print(f"[RUN] {shlex.join(command)}", file=sys.stderr, flush=True)
     return subprocess.run(command, check=True, **kwargs)
-
-
-def fetch_fla_source(fla, source):
-    """只拉取指定提交，避免分支更新改变安装内容。"""
-    run(["git", "init", source])
-    run(["git", "-C", source, "remote", "add", "origin", fla["repository"]])
-    run(["git", "-C", source, "fetch", "--depth", "1", "origin", fla["revision"]])
-    run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"])
 
 
 # 镜像内的构建步骤：共享同一组路径和配置，主流程只负责按顺序调用。
@@ -215,28 +236,31 @@ class EnvironmentBuilder:
     def create_environment(self, name, environment):
         run([self.conda, "create", "--yes", "--name", name, f"python={environment['python']}", "pip"])
 
-    def install_packages(self, name, environment, source):
-        # 三个核心包与 FLA 构建、运行依赖一起解析，避免安装 FLA 时升级核心包。
+    def install_packages(self, name, environment):
+        # 三个核心包与 FLA 的运行时依赖一起解析，避免装 FLA 时升级核心包。
         command = [*PIP, "install", "--no-cache-dir", "--index-url", self.config["pip_index_url"]]
         for index in self.config["extra_index_urls"]:
             command.extend(["--extra-index-url", index])
         pins = [f"{package}=={version}" for package, version in environment["packages"].items()]
-        command.extend([*pins, *FLA_BUILD_PACKAGES, "-r", source / "requirements.txt"])
+        command.extend([*pins, *FLA_RUNTIME_PACKAGES])
         self.run_in_environment(name, command)
 
-    def install_fla(self, name, fla, source, destination):
-        """在当前环境编译 wheel，安装后从源码目录之外验收打包产物。"""
-        build_environment = {"FLA_NPU_SOC": fla["soc"], "FLA_NPU_DISABLE_PTH": "1",
-                             "MAX_JOBS": "8", "CMAKE_BUILD_PARALLEL_LEVEL": "8"}
-        self.run_in_environment(name,
-                                ["python", "scripts/build_wheel.py"],
-                                cwd=source, env=build_environment)
-        wheels = list((source / "dist").glob("flash_linear_attention_npu_a2-*.whl"))
-        require(len(wheels) == 1, f"Expected one FLA wheel, found {len(wheels)}")
-        self.run_in_environment(name, [*PIP, "install", "--no-deps", wheels[0]])
-        # 检查 API、动态库和内核配置，不执行设备计算。
-        self.run_in_environment(name, ["python", source / "scripts/check_packaged_wheel_api.py"], cwd=destination)
-        write_json(destination / "fla.json", {**fla, "wheel": wheels[0].name})
+    def install_fla(self, name, fla):
+        """按 fla.channel 安装 wheel：正式版索引、每日构建索引，或给定文件直链。"""
+        channel = fla.get("channel", "release")
+        if channel == "url":
+            requirement = fla["url"]
+        else:
+            requirement = f"{fla['package']}=={fla['version']}"
+        command = [*PIP, "install", "--no-cache-dir", "--no-deps",
+                   "--index-url", self.config["pip_index_url"]]
+        if channel != "url":
+            command.extend(["--extra-index-url", FLA_INDEX_URLS[channel]])
+        if channel == "daily":
+            # 每日包是预发布版本。
+            command.append("--pre")
+        command.append(requirement)
+        self.run_in_environment(name, command)
 
     def check_environment(self, name):
         # 构建阶段和最终镜像共用验收逻辑，不执行 NPU 设备计算。
@@ -251,16 +275,12 @@ class EnvironmentBuilder:
             run([self.conda, "list", "--name", name, "--explicit"], stdout=handle)
 
     def build_environment(self, name, environment):
-        """创建环境 → 安装核心包与 FLA → 检查安装产物、导出清单。"""
+        """创建环境 → 安装核心包与 FLA-NPU wheel → 检查安装产物、导出清单。"""
         destination = self.output / name
         destination.mkdir()
         self.create_environment(name, environment)
-        # 源码和 wheel 只保留到安装完成，最终镜像不带入构建目录。
-        with tempfile.TemporaryDirectory(prefix=f"fla-{name}-") as temporary:
-            source = Path(temporary) / "source"
-            fetch_fla_source(environment["fla"], source)
-            self.install_packages(name, environment, source)
-            self.install_fla(name, environment["fla"], source, destination)
+        self.install_packages(name, environment)
+        self.install_fla(name, environment["fla"])
         self.check_and_export(name, destination)
 
     def build(self):

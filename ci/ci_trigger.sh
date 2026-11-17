@@ -23,13 +23,23 @@ trusted-host = mirrors.huaweicloud.com
 EOF
 
 # 将 FSDPTurbo 包复制到本仓库。
+# 先固定到该commit id
+TURBO_REF="${TURBO_REF:-f29f435}"
 cd "${WORKSPACE}"
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
+git -C FSDPTurbo checkout --quiet --detach "${TURBO_REF}"
+echo "[CI] FSDPTurbo pinned: $(git -C FSDPTurbo log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M')"
 cp -r FSDPTurbo/fsdp_turbo "${WORKSPACE}/CODE/"
 cd "${WORKSPACE}/CODE"
 
 # 安装本仓库依赖
 pip install -e '.[test]'
+
+# 安装 Triton-Ascend 与 FLA-NPU 。
+pip install triton-ascend==3.6.0.post2 \
+    --extra-index-url https://triton-ascend.osinfra.cn/pypi/simple
+pip install --no-deps flash-linear-attention-npu-a2==26.10.0 \
+    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/
 
 # 安装 MindSpeed-Ops，提供 GDN 所需的 Triton 算子。
 git clone https://gitcode.com/Ascend/MindSpeed-Ops.git "${WORKSPACE}/MindSpeed-Ops"

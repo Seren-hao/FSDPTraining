@@ -16,9 +16,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 def check_fla(config):
     from packaging.version import Version
 
-    actual = metadata.version("flash-linear-attention-npu-a2")
-    if Version(actual.split("+", 1)[0]) != Version(config["version"]):
-        raise ValueError(f"Expected FLA {config['version']}, got {actual}")
+    actual = metadata.version(config["package"])
+    if Version(actual) != Version(config["version"]):
+        raise ValueError(f"Expected FLA {config['package']}=={config['version']}, got {actual}")
     # 加载后端以完成 FLA 算子注册，但不调用算子。
     importlib.import_module("torch_npu")
     import fla_npu
