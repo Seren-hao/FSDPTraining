@@ -56,6 +56,7 @@ class Profiler(metaclass=Singleton):
         self.sp_save_path = None
         self.sp_start_step = None
         self.sp_end_step = None
+        self.sp_warmup_steps = None
         self.sp_data_simplification = None
         self.sp_analyse_flag = None
 
@@ -77,6 +78,9 @@ class Profiler(metaclass=Singleton):
         self.sp_save_path = config.static_param.save_path
         self.sp_start_step = config.static_param.start_step
         self.sp_end_step = config.static_param.end_step
+        self.sp_warmup_steps = config.static_param.warmup_steps
+        if not 0 <= self.sp_warmup_steps <= self.sp_start_step:
+            raise ValueError("warmup_steps must be between 0 and start_step")
         self.sp_data_simplification = config.static_param.data_simplification
         self.sp_analyse_flag = config.static_param.analyse_flag
 
@@ -104,7 +108,7 @@ class Profiler(metaclass=Singleton):
                     profiler_level=profiler_level,
                     data_simplification=self.sp_data_simplification,
                 )
-                skip_first = self.sp_start_step
+                skip_first = self.sp_start_step - self.sp_warmup_steps
                 active = self.sp_end_step - self.sp_start_step
 
                 activities = [torch_npu.profiler.ProfilerActivity.NPU]
@@ -117,7 +121,7 @@ class Profiler(metaclass=Singleton):
                     profile_memory=self.sp_with_memory,
                     activities=activities,
                     schedule=torch_npu.profiler.schedule(
-                        wait=0, warmup=0, active=active, repeat=1, skip_first=skip_first),
+                        wait=0, warmup=self.sp_warmup_steps, active=active, repeat=1, skip_first=skip_first),
                     on_trace_ready=torch_npu.profiler.tensorboard_trace_handler(self.sp_save_path, analyse_flag=self.sp_analyse_flag),
                     experimental_config=experimental_config)
 
@@ -128,7 +132,7 @@ class Profiler(metaclass=Singleton):
             activities = [torch.profiler.ProfilerActivity.CUDA]
             if self.sp_with_cpu:
                 activities.append(torch.profiler.ProfilerActivity.CPU)
-            skip_first = self.sp_start_step
+            skip_first = self.sp_start_step - self.sp_warmup_steps
             active = self.sp_end_step - self.sp_start_step
             self.prof = torch.profiler.profile(
                 with_stack=self.sp_with_stack,
@@ -136,7 +140,7 @@ class Profiler(metaclass=Singleton):
                 profile_memory=self.sp_with_memory,
                 activities=activities,
                 schedule=torch.profiler.schedule(
-                    wait=0, warmup=0, active=active, repeat=1, skip_first=skip_first),
+                    wait=0, warmup=self.sp_warmup_steps, active=active, repeat=1, skip_first=skip_first),
                 on_trace_ready=torch.profiler.tensorboard_trace_handler(self.sp_save_path),
                 experimental_config=None)
         self.start()

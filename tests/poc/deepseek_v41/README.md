@@ -1,4 +1,12 @@
-# DeepSeek-V4.1 使用指南
+# DeepSeek-V4.1 减参模型用例使用指南
+
+> **适用范围：本目录当前的启动脚本及对应配置均为减参模型用例，非原始完整规模（全参规模）的DeepSeek-V4.1模型训练用例。** 模型通过减少层数、路由专家数等结构参数缩小规模，Engram表项数也缩小了8倍，即为原始规模的1/8；这里的“减参”描述模型规模，与是否更新全部可训练参数是不同概念。
+
+| 启动脚本 | 训练配置 | 模型架构配置 | 减参模型规模 |
+| --- | --- | --- | --- |
+| [run.sh](./run.sh) | [config_16p_A5.yaml](./config_16p_A5.yaml) | [config_40L_48E.json](./model_config/config_40L_48E.json) | 40层，每个MoE层48个路由专家，16卡A5 |
+
+当前配置未设置 `training.load`，默认按对应减参结构初始化训练。其运行结果不能直接代表原始完整规模模型的显存占用、训练性能或收敛表现。
 
 ## 目录
 
@@ -7,10 +15,10 @@
   - [搭建 Python 环境](#2-搭建-python-环境)
   - [安装 Triton-Ascend](#3-安装-triton-ascend)
   - [安装 FSDPTurbo](#4-安装-fsdpturbo)
-- [微调](#微调)
+- [减参模型训练](#减参模型训练)
   - [准备工作](#1-准备工作)
   - [配置参数](#2-配置参数)
-  - [启动微调](#3-启动微调)
+  - [启动训练](#3-启动训练)
 
 ## 环境安装
 
@@ -54,31 +62,31 @@ pip install triton-ascend==3.2.2 --extra-index-url=https://triton-ascend.osinfra
 
 ### 4. 安装 FSDPTurbo
 
-DeepSeek-V4.1 的模型实现来自 FSDPTurbo。当前示例的 `model.config_path` 使用 `../FSDPTurbo/...`，因此从 FSDPTraining 仓库根目录执行以下命令，将两个仓库放在同一级目录：
+DeepSeek-V4.1的模型实现来自FSDPTurbo，减参模型架构JSON由本仓库的 `tests/poc/deepseek_v41/model_config/` 提供。以下从FSDPTraining仓库根目录安装FSDPTurbo，将两个仓库放在同一级目录：
 
 ```shell
 git clone https://gitcode.com/Ascend/FSDPTurbo.git ../FSDPTurbo
 python -m pip install -e ../FSDPTurbo
 ```
 
-如果已有本地 FSDPTurbo 工作区，跳过克隆步骤并将安装路径替换为实际路径。当前配置关闭了需要额外算子包的融合开关；启用这些开关时，再按 FSDPTurbo 对应算子的要求安装配套算子。
+如果已有本地 FSDPTurbo 工作区，跳过克隆步骤并将安装路径替换为实际路径。当前配置关闭MXFP8量化，但启用了融合算子及PyPTO Engram；请按FSDPTurbo对应算子的要求安装配套依赖。
 
 ---
 
-## 微调
+## 减参模型训练
 
 ### 1. 准备工作
 
 启动前准备好以下内容：
 
 - 可访问的 DeepSeek-V4.1 模型目录，包含 tokenizer 文件。
-- DeepSeek 架构参数 JSON。当前示例通过 `model.config_path` 指向 FSDPTurbo 仓库中的 `config_8p_A5.json`；当前 Turbo 参数构造器要求与其 `ModelArgs` 匹配的字段格式，不能直接把 HF 原始 `config.json` 当作该 JSON 使用。
+- DeepSeek 架构参数 JSON。当前示例通过 `model.config_path` 指向本仓库的 `tests/poc/deepseek_v41/model_config/config_40L_48E.json`（40 层、每个MoE层48 个路由专家）；当前 Turbo 参数构造器要求与其 `ModelArgs` 匹配的字段格式，不能直接把 HF 原始 `config.json` 当作该 JSON 使用。
 - 符合当前多模态数据格式的 JSON/JSONL 数据集，字段需与配置中的 `messages`、`images` 对应。
 - 如需从已有训练检查点继续训练，在配置中设置 `training.load`；新初始化训练时不设置该字段。
 
 ### 2. 配置参数
 
-编辑 `examples/deepseek_v41/deepseek_v41_config.yaml`：
+编辑 `tests/poc/deepseek_v41/config_16p_A5.yaml`：
 
 - `parallel`：设置 FSDP、EP 等并行规模。
 - `data.dataset_param.basic_parameters.dataset`：训练数据文件路径；同时检查 `cutoff_len` 等数据参数。
@@ -88,19 +96,23 @@ python -m pip install -e ../FSDPTurbo
 - `model.model_name_or_path`：模型/tokenizer 目录。
 - `model.config_path`：显式指定 Turbo 架构参数 JSON。
 - `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek 底层调用 Turbo 的分块输出头，保持 `features.loss_cfg.loss_type: raw`。`chunkloss_plan.apply_module` 设置为 `model.head`，`chunk_size` 为正整数（示例为 512），表示每个 chunk 中的 token 数量上限；`impl_type` 仅支持 `legacy`，暂不支持 CCE。旧的 `model.chunk_loss`、`model.chunk_loss_size` 配置应删除。
-- `features.recompute`：开启本仓的 FFN 重计算，`features.recompute_plan.apply_modules` 仅支持 `model.layers.{*}.ffn` 或指定层的 FFN，不能覆盖整层或注意力。
+- `features.recompute`：当前对 `model.layers.{*}.ffn` 和 `model.vision.blocks.{*}.mlp` 开启重计算，未包含MHCPre；不要将配置扩大到整个解码层或注意力模块。
 - 优化器和学习率调度统一使用 `training.optimizer`、`lr`、`lr_decay_style`、`lr_warmup_ratio`、`lr_min` 等通用配置。没有 Host Engram 表时保持原有优化器流程；存在时，通用构建器排除 Host 表后构建 dense 优化器（保留参数分组、EP 和学习率缩放），由本仓 `MultiOptimizer` 组合 dense 优化器与 Turbo `ActiveRowAdam`，传入 Host 表缓存的稀疏梯度并管理梯度清理。Training 的 `ModelState` 保存模型权重、Host 表及元数据，`OptimizerState` 保存普通和稀疏优化器状态。scheduler 走通用 `MultiLRScheduler` 分支，按相同的 warmup/decay 规则调度各子优化器，以 `dense`、`engram_sparse` 为键保存状态；不再读取旧的 `model_optimizer` checkpoint、scheduler 列表格式或数字键格式。
 - 分块 loss 和 FFN 重计算当前要求关闭 CP。分块 loss 不能与覆盖 `model.head`、`model` 或根模块的激活卸载配置同时使用。有标签时分块模式只返回 loss，`logits` 为 `None`。
 - `training.train_iters`：学习率和 batch 参数：按数据量及训练计划调整。
 
-单机卡数在 `examples/deepseek_v41/finetune_deepseek_v41.sh` 中通过 `NPUS_PER_NODE` 设置。多机训练时还需按集群修改 `NNODES`、`NODE_RANK`、`MASTER_ADDR` 和 `MASTER_PORT`。
+`run.sh` 默认使用两台机器、每台8卡，共16个进程。可通过环境变量设置 `NPUS_PER_NODE`、`NNODES` 和 `MASTER_PORT`，其中 `NPUS_PER_NODE * NNODES` 必须为16。每台机器需设置相同的 `MASTER_ADDR`，并分别设置 `NODE_RANK`。
 
-### 3. 启动微调
+### 3. 启动训练
 
-在 FSDPTraining 仓库根目录运行：
+在两台机器的FSDPTraining仓库根目录分别运行以下命令，启动 **40L48E减参模型的16卡A5** 用例。将 `<主节点IP>` 替换为两台机器都能访问的主节点地址：
 
 ```shell
-bash examples/deepseek_v41/finetune_deepseek_v41.sh
+# 主节点
+MASTER_ADDR="<主节点IP>" NODE_RANK=0 bash tests/poc/deepseek_v41/run.sh
+
+# 第二台机器
+MASTER_ADDR="<主节点IP>" NODE_RANK=1 bash tests/poc/deepseek_v41/run.sh
 ```
 
 训练日志写入 `logs/` 目录。

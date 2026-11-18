@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from datasets import load_dataset
+from filelock import FileLock
 
 from fsdp_training.utils.register import data_register
 
@@ -55,8 +58,14 @@ def load_deepseek_v41_dataset(basic_param, preprocess_param, dataset_param):
         # collator, so the dataset factory needs no model or Trainer callback.
         return {"messages": normalized_messages, image_column: example.get(image_column)}
 
-    return dataset.map(
-        normalize_record,
-        remove_columns=dataset.column_names,
-        load_from_cache_file=not basic_param.get("overwrite_cache", False),
+    # Serialize cache creation across ranks sharing the same Arrow files.
+    cache_lock = (
+        FileLock(dataset.cache_files[0]["filename"] + ".map.lock")
+        if dataset.cache_files else nullcontext()
     )
+    with cache_lock:
+        return dataset.map(
+            normalize_record,
+            remove_columns=dataset.column_names,
+            load_from_cache_file=not basic_param.get("overwrite_cache", False),
+        )

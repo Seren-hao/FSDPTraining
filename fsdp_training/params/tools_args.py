@@ -96,6 +96,10 @@ class StaticParam(BaseArguments):
         default=11,
         metadata={"help": "End step for profiling."},
     )
+    warmup_steps: int = field(
+        default=0,
+        metadata={"help": "Profiler warmup steps immediately before start_step; must be between 0 and start_step. The recorded interval is unchanged."},
+    )
     data_simplification: bool = field(
         default=False,
         metadata={"help": "Whether to enable the data simplification mode."},

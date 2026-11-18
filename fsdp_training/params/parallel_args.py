@@ -101,6 +101,10 @@ class EPPlanConfig(BaseArguments):
 
 
 class ParallelArguments(BaseArguments):
+    split_comm_groups: bool = field(
+        default=False,
+        metadata={"help": "Create independent process groups for all parallel mesh dimensions and flattened domains, preserving rank layout."},
+    )
     data_parallel_size: Optional[int] = field(
         default=None,
         metadata={"help": "Size of data parallelism. If None, calculated automatically."}

@@ -1,0 +1,174 @@
+# DeepSeek-V4.1 40L48E reduced-model workload for 16 A5 NPUs.
+# Offload all40 attention modules and MHC pre/post on layers2-11 and22-31.
+# Keep FFN and vision MLP recompute; disable MHCPre recompute explicitly.
+# MBS2/GA1 with BF16 parameters and MXFP8 quantization disabled.
+parallel:
+  fully_shard_parallel_size: 16
+  fsdp_plan:
+    apply_modules:
+    - model.embed
+    - model.vision
+    - model.aligner
+    - model.layers.{*}
+    - model.head
+    fsdp_implementation: custom
+    hook_modules:
+    - model.layers.{*}
+    - model.vision
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    cast_forward_inputs: false
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ulysses_parallel_size: 1
+  expert_parallel_size: 16
+  expert_fully_shard_parallel_size: 1
+  expert_data_parallel_size: 1
+  ep_plan:
+    apply_modules:
+    - model.layers.{*}.ffn.experts
+    dispatcher: chunkmoe
+    moe_num_chunks: 2
+    chunk_moe_recompute: false
+    reuse_dispatch_splits: true
+    dispatch_split_cache_cap: 8
+    use_fused_ops: true
+    fixed_router: true
+  split_comm_groups: true
+data:
+  dataset_param:
+    dataset_type: deepseek_v41
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+    basic_parameters:
+      cutoff_len: 4096
+      dataset: ./DSV41/datasets/mock/mock_data_pic_num_2_textlen_4096.jsonl
+      cache_dir: ./cache_dir/
+      overwrite_cache: false
+      max_samples: null
+  dataloader_param:
+    pin_memory: true
+    shuffle: false
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 8
+    collate_param:
+      collator_id: deepseek_v41
+      ignore_pad_token_for_loss: true
+    enable_preload: false
+    infinite_sampler: true
+model:
+  model_id: deepseek_v41
+  config_path: tests/poc/deepseek_v41/model_config/config_40L_48E.json
+  model_name_or_path: ./DSV41/models/DeepSeek-V4.1-Flash
+  dtype: null
+  head_compute_dtype: bf16
+  engram_storage_backend: elastic_buffer
+  enable_engram: true
+  use_sparse_flash_attn: true
+  use_fused_lightning_indexer: true
+  use_fused_compressor: true
+  use_fused_mhc: true
+  use_triton_inplace_rope: true
+  use_fused_vision_flash_attn: true
+  use_fused_clipped_swiglu: true
+  engram_gate_impl: pypto
+  use_tnd_vision_flash_attn: true
+features:
+  enable_quantization: false
+  quantization_plan:
+    quant_recipe: mxfp8
+    quant_format: E4M3
+    block_size: 32
+    converters:
+    - quantize.deepseek_v41.moe.mx
+    quant_apply_modules:
+    - model.layers.{*}
+    quant_ignored_modules: []
+    quant_gmm: false
+    enable_fsdp_low_precision_all_gather: false
+    fsdp_low_precision_all_gather_mode: on-demand
+  loss_cfg:
+    loss_type: raw
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: model.head
+    chunk_size: 512
+    impl_type: legacy
+  recompute: true
+  recompute_plan:
+    apply_modules:
+    - model.layers.{*}.ffn
+    - model.vision.blocks.{*}.mlp
+  enable_activation_offload: true
+  activation_offload_plan:
+    impl: stash
+    apply_modules:
+    - model.layers.{*}.attn
+    - model.layers.{2-11}.mhc_*
+    - model.layers.{22-31}.mhc_*
+  swap_plan:
+    capacity_mb: 2048
+    keep_rate: 0.25
+    enable_prefetch: true
+training:
+  micro_batch_size: 2
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 0.0003
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  lr_min: 3.0e-05
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_eps: 1.0e-08
+  train_iters: 220
+  val_interval: 0
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  mem_fraction_static: 0.8
+  adam_fused: true
+  use_deter_comp: false
+  plugin:
+  - fsdp_training/models/deepseek_v41
+  - fsdp_training/data/datasets/deepseek_v41
+  manual_gc_interval: 50
+tools:
+  profile:
+    enable: true
+    profile_type: static
+    ranks:
+    - -1
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: false
+      with_cpu: true
+      # Update this timestamp directory before each run on both nodes.
+      save_path: ./profiles/dsv41_profile
+      start_step: 9
+      end_step: 10
+      data_simplification: false
+      aic_metrics_type: PipeUtilization
+      warmup_steps: 1
+  memory_profile:
+    enable: true
+    start_step: 12
+    end_step: 13
+    save_path: ./snapshot/dsv41_snapshot
+    dump_ranks:
+    - 0
+    - 8
+    stacks: all
+    max_entries: null
+    mem_info: false

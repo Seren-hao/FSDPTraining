@@ -173,4 +173,4 @@ PY
 
 - 所有 `python`、`pip` 和 `torchrun` 应该来自同一个环境。混用不同环境很容易出现包装到了 A 环境、命令却跑在 B 环境的情况，可以用 `command -v python pip torchrun` 确认三者的路径。
 - 新建环境时优先使用当前源码声明的版本。
-- 真实模型的硬件规模、权重和数据准备方式，参考 `examples` 目录下具体模型的 readme，例如 [Qwen3.5 多模态模型](../../../examples/qwen3_5/README.md) 和 [DeepSeek 语言模型](../../../examples/deepseek_v41/README.md)。
+- 各用例的硬件规模、模型和数据准备方式，参考对应 readme，例如 [Qwen3.5 多模态模型](../../../examples/qwen3_5/README.md) 和 [DeepSeek 减参模型验证用例](../../../tests/poc/deepseek_v41/README.md)。

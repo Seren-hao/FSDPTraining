@@ -113,8 +113,11 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_fused_compressor=getattr(config, "use_fused_compressor", False),
             use_fused_mhc=getattr(config, "use_fused_mhc", False),
             use_triton_inplace_rope=getattr(config, "use_triton_inplace_rope", False),
+            use_deepgemm_wo_a=getattr(config, "use_deepgemm_wo_a", False),
+            use_fused_partial_rotary=getattr(config, "use_fused_partial_rotary", False),
             use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_fused_vision_flash_attn=getattr(config, "use_fused_vision_flash_attn", False),
+            use_tnd_vision_flash_attn=getattr(config, "use_tnd_vision_flash_attn", False),
             engram_gate_impl=getattr(config, "engram_gate_impl", "eager"),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
         )

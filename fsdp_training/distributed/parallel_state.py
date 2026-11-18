@@ -2,6 +2,7 @@
 import os
 import types
 import logging
+import inspect
 from dataclasses import dataclass, asdict, fields
 from functools import reduce
 from typing import Optional
@@ -27,6 +28,41 @@ def get_last_mesh_dim(mesh_shape):
     return last_mesh
 
 
+def _init_split_comm_mesh(
+    mesh_shape: tuple[int, ...],
+    mesh_dim_names: tuple[str, ...],
+    flattened_dims: dict[str, tuple[str, ...]],
+) -> DeviceMesh:
+    """Create independent groups for base and flattened dimensions of one mesh."""
+    if "backend_override" not in inspect.signature(DeviceMesh._flatten).parameters:
+        raise RuntimeError(
+            "split_comm_groups=True requires DeviceMesh._flatten(backend_override=...), "
+            "available in PyTorch 2.9 and later."
+        )
+
+    device_type = get_device_type()
+    backend = torch.distributed.get_backend()
+    rank_mesh = torch.arange(torch.distributed.get_world_size(), device="cpu").reshape(mesh_shape)
+    rank = torch.distributed.get_rank()
+    groups = []
+    # Dimensions have a common order; partitions within each dimension are disjoint.
+    for dim, size in enumerate(mesh_shape):
+        partitions = rank_mesh.movedim(dim, -1).reshape(-1, size).tolist()
+        ranks = next(partition for partition in partitions if rank in partition)
+        groups.append(torch.distributed.new_group(
+            ranks=ranks,
+            backend=backend,
+            use_local_synchronization=True,
+        ))
+    mesh = DeviceMesh.from_group(
+        groups, device_type=device_type, mesh=rank_mesh, mesh_dim_names=mesh_dim_names
+    )
+    # An explicit backend prevents flattened domains from reusing WORLD.
+    for name, dims in flattened_dims.items():
+        mesh[dims]._flatten(mesh_dim_name=name, backend_override=backend)
+    return mesh
+
+
 @dataclass
 class ParallelState(metaclass=Singleton):
     data_parallel_size: int = 1
@@ -41,6 +77,7 @@ class ParallelState(metaclass=Singleton):
     expert_data_parallel_size: int = 1
 
     device_mesh_map: dict[str, DeviceMesh] = None
+    split_comm_groups: bool = False
 
     def __post_init__(self):
         """Initialize device meshes and parallel groups after dataclass instantiation."""
@@ -70,18 +107,26 @@ class ParallelState(metaclass=Singleton):
             self.ring_attention_size,
             self.tensor_parallel_size,
         )
-        self.device_mesh = init_device_mesh(device_type=get_device_type(), mesh_shape=mesh_shape, mesh_dim_names=mesh_dim_names)
-
         # Flatten mesh dimensions to create hierarchical groups
-        # Combine dp_replicate and dp_shard into dp (data parallel) group
-        self.device_mesh[("dp_replicate", "dp_shard")]._flatten(mesh_dim_name="dp")
-        # Combine all context-parallel dimensions into cp group.
-        # kvallgather outermost so kvallgather all-gather yields natural sequence order.
-        self.device_mesh[("kvallgather", "ulysses", "ring")]._flatten(mesh_dim_name="cp")
-        # Combine dp_shard and all context-parallel dimensions into dp_shard_cp group
-        self.device_mesh[("dp_shard", "kvallgather", "ulysses", "ring")]._flatten(mesh_dim_name="dp_shard_cp")
-        # Combine all dp and cp dimensions into dp_cp group
-        self.device_mesh[("dp_replicate", "dp_shard", "kvallgather", "ulysses", "ring")]._flatten(mesh_dim_name="dp_cp")
+        flattened_dims = {
+            # Combine dp_replicate and dp_shard into dp (data parallel) group
+            "dp": ("dp_replicate", "dp_shard"),
+            # Combine all context-parallel dimensions into cp group.
+            # kvallgather outermost so kvallgather all-gather yields natural sequence order.
+            "cp": ("kvallgather", "ulysses", "ring"),
+            # Combine dp_shard and all context-parallel dimensions into dp_shard_cp group
+            "dp_shard_cp": ("dp_shard", "kvallgather", "ulysses", "ring"),
+            # Combine all dp and cp dimensions into dp_cp group
+            "dp_cp": ("dp_replicate", "dp_shard", "kvallgather", "ulysses", "ring"),
+        }
+        if self.split_comm_groups:
+            self.device_mesh = _init_split_comm_mesh(mesh_shape, mesh_dim_names, flattened_dims)
+        else:
+            self.device_mesh = init_device_mesh(
+                device_type=get_device_type(), mesh_shape=mesh_shape, mesh_dim_names=mesh_dim_names
+            )
+            for name, dims in flattened_dims.items():
+                self.device_mesh[dims]._flatten(mesh_dim_name=name)
 
         # Register helper functions for all mesh dimensions
         self.register_funcs(self.device_mesh, ["dp", "cp", "ulysses", "kvallgather", "ring", "tp"])
@@ -93,8 +138,15 @@ class ParallelState(metaclass=Singleton):
         self.expert_data_parallel_size = get_last_mesh_dim(mesh_shape)
         mesh_shape = (self.expert_data_parallel_size,) + mesh_shape
 
-        self.ep_fsdp_device_mesh = init_device_mesh(device_type=get_device_type(), mesh_shape=mesh_shape, mesh_dim_names=mesh_dim_names)
-        self.ep_fsdp_device_mesh[("edp", "efsdp")]._flatten(mesh_dim_name="ehsdp")
+        if self.split_comm_groups:
+            self.ep_fsdp_device_mesh = _init_split_comm_mesh(
+                mesh_shape, mesh_dim_names, {"ehsdp": ("edp", "efsdp")}
+            )
+        else:
+            self.ep_fsdp_device_mesh = init_device_mesh(
+                device_type=get_device_type(), mesh_shape=mesh_shape, mesh_dim_names=mesh_dim_names
+            )
+            self.ep_fsdp_device_mesh[("edp", "efsdp")]._flatten(mesh_dim_name="ehsdp")
         self.register_funcs(self.ep_fsdp_device_mesh, mesh_dim_names)
 
         if torch.distributed.get_rank() == 0:
@@ -218,6 +270,7 @@ def init_parallel_state(
     expert_parallel_size: int = 1,
     expert_fully_shard_parallel_size: int = 1,
     expert_data_parallel_size: int = 1,
+    split_comm_groups: bool = False,
     **kwargs
 ):
     global _PARALLEL_STATE
@@ -230,7 +283,8 @@ def init_parallel_state(
         kvallgather_parallel_size=kvallgather_parallel_size,
         expert_parallel_size=expert_parallel_size,
         expert_fully_shard_parallel_size=expert_fully_shard_parallel_size,
-        expert_data_parallel_size=expert_data_parallel_size
+        expert_data_parallel_size=expert_data_parallel_size,
+        split_comm_groups=split_comm_groups,
     )
 
     return _PARALLEL_STATE

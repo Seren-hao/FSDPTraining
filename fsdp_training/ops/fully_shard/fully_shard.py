@@ -335,6 +335,10 @@ def hook_module_init_shared_state(self) -> None:
             new_comm_ctx = copy_fsdp_comm_ctx(new_comm_ctx, self._comm_ctx)
             self.global_comm_ctx.append(new_comm_ctx)
 
+    # Turbo expert parameter groups share these contexts with Training's root.
+    for comm_ctx in self.global_comm_ctx:
+        comm_ctx.all_reduce_state = None
+
     # Assign the correct comm_ctx to each state based on its index
     for state in self._state_ctx.all_states:
         state._state_ctx = self._state_ctx
@@ -395,6 +399,12 @@ def _root_post_backward_final_callback(self) -> None:
                             _comm_ctx.reduce_scatter_state.event
                         )
                     _comm_ctx.reduce_scatter_state = None
+                    if _comm_ctx.all_reduce_state is not None:
+                        # Wait through post-reduction processing before releasing
+                        # a buffer allocated on RS and consumed on AllReduce.
+                        self._device_handle.current_stream().wait_event(_comm_ctx.all_reduce_state.event)
+                        _comm_ctx.reduce_scatter_stream.wait_event(_comm_ctx.all_reduce_state.event)
+                        _comm_ctx.all_reduce_state = None
 
         self._state_ctx.post_backward_final_callback_queued = False
 

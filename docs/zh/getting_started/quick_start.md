@@ -58,4 +58,4 @@ bash -o pipefail examples/toy/finetune_toy.sh
 Toy 跑通之后就可以换成真实模型：
 
 - [Qwen3.5 多模态模型](../../../examples/qwen3_5/README.md)：准备权重和图文/视频数据，用于微调或推理。
-- [DeepSeek 语言模型](../../../examples/deepseek_v41/README.md)：准备模型配置、权重和数据，开始训练。
+- [DeepSeek 减参模型验证用例](../../../tests/poc/deepseek_v41/README.md)：准备模型配置、tokenizer 和数据，开始训练。
