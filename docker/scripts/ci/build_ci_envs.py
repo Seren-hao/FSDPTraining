@@ -251,7 +251,7 @@ class EnvironmentBuilder:
         if channel == "url":
             requirement = fla["url"]
         else:
-            requirement = f"{fla['package']}=={fla['version']}"
+            requirement = f"{fla['package']}==={fla['version']}"
         command = [*PIP, "install", "--no-cache-dir", "--no-deps",
                    "--index-url", self.config["pip_index_url"]]
         if channel != "url":

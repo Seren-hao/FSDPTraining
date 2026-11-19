@@ -5,4 +5,4 @@ set -euo pipefail
 
 # 从脚本位置定位仓库，并固定使用 CI 构建类型。
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-exec bash "${REPO_ROOT}/docker/build.sh" --image-type ci "$@"
+exec bash "${REPO_ROOT}/docker/build.sh" --no-cache --image-type ci "$@"
