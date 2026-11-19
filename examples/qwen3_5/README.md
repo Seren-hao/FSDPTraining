@@ -1,17 +1,14 @@
 # Qwen3_5 使用指南
 
-<p align="left">
-</p>
-
 ## 目录
 
 - [环境安装](#环境安装)
-  - [安装CANN](#1-安装CANN)
+  - [安装CANN](#1-安装cann)
   - [环境搭建](#2-环境搭建)
   - [安装配套版本的TriTon-Ascend](#3-安装配套版本的triton-ascend)
   - [安装fla-npu以适配AscendC](#4-安装fla-npu以适配ascendc)
   - [安装FSDPTurbo](#5-安装fsdpturbo)
-  - [安装MindSpeed-Ops](#6-安装mindspeed-ops)
+  - [安装MindSpeed-Ops](#6-安装mindspeed-ops以支持gdn)
 - [微调](#微调)
   - [准备工作](#1-准备工作)
   - [配置参数](#2-配置参数)
@@ -22,9 +19,8 @@
 
 ## 环境安装
 
-<a id="jump1.1"></a>
-
 ### 1. 安装CANN
+
 安装配套版本的NPU驱动固件、CANN软件（Toolkit、ops和NNAL）并配置CANN环境变量，具体请参考《[CANN 软件安装](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/900/softwareinst/instg/instg_0000.html)》。
 
 CANN软件提供进程级环境变量设置脚本，训练或推理场景下使用NPU执行业务代码前需要调用该脚本，否则业务代码将无法执行。
@@ -36,11 +32,11 @@ source /usr/local/Ascend/nnal/atb/set_env.sh
 
 以上命令以root用户安装后的默认路径为例，请用户根据set_env.sh的实际路径进行替换。
 
-<a id="jump1.2"></a>
 ### 2. 环境搭建
+
 拉取FSDPTraining代码仓：
 
-```
+```bash
 git clone https://gitcode.com/Ascend/FSDPTraining.git
 cd FSDPTraining
 # 安装并激活conda环境
@@ -51,72 +47,55 @@ pip install --upgrade --no-deps torch-npu==2.10.0.post7 torchvision==0.25.0
 pip install ninja
 ```
 
-<a id="jump1.3"></a>
 ### 3. 安装配套版本的Triton-Ascend
 
-安装配套版本的Triton-Ascend，请参考《Triton-Ascend》中的"[通过pip安装Triton-Ascend](https://triton-ascend.readthedocs.io/zh-cn/latest/installation_guide.html#piptriton-ascend)"章节，获取配套版本的Triton-Ascend安装指令。
-
-可参考如下安装命令：
+Triton-Ascend 以预编译 wheel 形式发布，直接从社区 wheel 源安装即可，不需要源码编译。这里不指定版本，由 pip 解析到该 wheel 源的最新版本：
 
 ```shell
-# 注意：triton-ascend 3.2.0 及以下 Triton-Ascend 和 Triton 不能同时存在。需要先卸载社区 Triton，再安装 Triton-Ascend。
-pip install triton-ascend==3.2.2 --extra-index-url=https://triton-ascend.osinfra.cn/pypi/simple
+# 若 pip 解析到 3.2.0 及以下版本，需要先卸载社区 Triton，再安装 Triton-Ascend。
+pip install triton-ascend --extra-index-url=https://mirrors.huaweicloud.com/ascend/repos/pypi
 ```
-<a id="jump1.4"></a>
+
+pip 选中的版本仍需要与 PyTorch、TorchNPU 配套，配套关系以《Triton-Ascend》[安装指南](https://triton-ascend.readthedocs.io/zh-cn/latest/installation_guide.html) 的“快速安装”章节为准；装完可以执行下面的命令确认实际安装的版本：
+
+```shell
+python -c "from importlib.metadata import version; print('Triton-Ascend:', version('triton-ascend'))"
+```
+
 ### 4. 安装fla-npu以适配AscendC
 
-拉取flash-linear-attention-npu代码仓，并进入代码仓根目录
+fla-npu 提供预编译 wheel，wheel 内置 OPP 和 op_api，装好即可使用，不需要编译，也不需要 `gawk`、`cmake` 等构建工具。按训练设备选择对应的包：
 
-```bash
-git clone https://github.com/flashserve/flash-linear-attention-npu -b v26.9.1
-cd flash-linear-attention-npu
-```
+| 训练设备 | 包名 |
+| --- | --- |
+| Ascend 950PR&950DT系列产品 | flash-linear-attention-npu-a5 |
+| Atlas A3训练系列产品 | flash-linear-attention-npu-a3 |
+| Atlas A2训练系列产品 | flash-linear-attention-npu-a2 |
 
-安装步骤：可参考fla-npu仓README：[flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.9.1/README.md)
-
-> **说明：** 请确保构建环境已安装 `gawk` 和 `cmake>=3.16`，否则后续环境检查或编译会失败。可参考以下命令安装：
-
-```shell
-# Ubuntu / Debian
-apt-get update
-apt-get install -y gawk
-# openEuler / CentOS / RHEL
-yum install -y gawk
-
-# 避免旧版系统软件源安装到低于 3.16 的 cmake
-python -m pip install "cmake>=3.16"
-cmake --version
-```
-
-推荐使用以下安装命令
+安装命令如下，以 Ascend 950PR&950DT系列产品为例：
 
 ```shell
-# source 实际的cann路径
-source /usr/local/Ascend/cann/set_env.sh
-
-python -m pip install -r requirements.txt
-python scripts/check_npu_env.py
-
-# 按训练设备选择目标 SoC：A2=ascend910b，A3=ascend910_93，950=ascend950。
-# 以下命令以 A3 为例；A2/950 请分别替换为 ascend910b/ascend950。
-FLA_NPU_SOC=ascend910_93 python scripts/build_wheel.py
-
-# 输入以下命令后，按 Tab 键补全 wheel 文件名，再按 Enter 执行。
-# 请确认补全的 .whl 文件名与 build_wheel.py 本次构建输出一致。
-python -m pip install --force-reinstall --no-deps dist/flash_linear_attention_npu
+# Atlas A3训练系列产品换成 flash-linear-attention-npu-a3
+# Atlas A2训练系列产品换成 flash-linear-attention-npu-a2
+pip install flash-linear-attention-npu-a5==26.10.0 --extra-index-url=https://mirrors.huaweicloud.com/ascend/repos/pypi/
 ```
+
+也可以从 [fla-npu 26.10.0 Release](https://github.com/flashserve/flash-linear-attention-npu/releases/tag/v26.10.0-release) 页面下载与芯片、架构对应的 wheel，再执行 `pip install <下载的wheel文件>`。
+
+> **说明：** wheel 元数据要求 `torch`、`torch_npu` 不低于 2.7.1；如果前面的步骤已经装好这些依赖，可以加 `--no-deps` 跳过依赖解析。wheel 的标签是 manylinux_2_34，要求 glibc 2.34 及以上。CANN 版本按目标芯片准备，Atlas A2训练系列产品、Atlas A3训练系列产品不低于 8.5.2，Ascend 950PR&950DT系列产品不低于 9.0.0。
 
 检验fla_npu是否安装成功
 
 ```bash
-# import fla_npu 成功表示 wheel 内嵌 OPP 和 op_api 可正常加载；显示 True 表示 Kimi-K3 所需接口齐全。
-python -c "import fla_npu; from fla_npu.ops import ascendc; names = ('chunk_fwd_o', 'chunk_kda_fwd', 'chunk_kda_bwd'); missing = [name for name in names if not hasattr(ascendc, name)]; assert not missing, f'missing fla-npu Kimi-K3 AscendC APIs: {missing}'; print('Kimi-K3 AscendC API check passed.')"
+# 显示实际装进环境的版本号，其他产品换成对应的包名。
+python -c "from importlib.metadata import version; print('fla-npu:', version('flash-linear-attention-npu-a5'))"
 
-# 显示Packaged wheel API check passed.
-python scripts/check_packaged_wheel_api.py
+# import fla_npu 成功表示 wheel 内嵌 OPP 和 op_api 可正常加载；显示 Kimi-K3 AscendC API check passed. 表示 Kimi-K3 所需接口齐全。
+python -c "import fla_npu; from fla_npu.ops import ascendc; names = ('chunk_fwd_o', 'chunk_kda_fwd', 'chunk_kda_bwd'); missing = [name for name in names if not hasattr(ascendc, name)]; assert not missing, f'missing fla-npu Kimi-K3 AscendC APIs: {missing}'; print('Kimi-K3 AscendC API check passed.')"
 ```
 
-<a id="jump1.5"></a>
+安装与版本说明见 fla-npu 仓 README：[flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.10.0-release/README.md)。
+
 ### 5. 安装FSDPTurbo
 
 拉取并安装Ascend的FSDPTurbo：
@@ -124,12 +103,9 @@ python scripts/check_packaged_wheel_api.py
 ```shell
 cd ..
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
-cd FSDPTurbo
-pip install -e .
-cd ..
+pip install -e ./FSDPTurbo
 ```
 
-<a id="jump1.6"></a>
 ### 6. 安装MindSpeed-Ops以支持GDN
 
 Qwen3.5 使用 FSDPTurbo 的 Gated Delta Net（GDN）实现。当模型配置 `gdn_implementation: ascendc` 时，GDN 需要同时安装 fla-npu 和 MindSpeed-Ops；其中 MindSpeed-Ops 提供 GDN 使用的 Triton 算子。请先完成上述 Triton-Ascend 和 fla-npu 安装，再执行：
@@ -143,16 +119,12 @@ cd ..
 
 ---
 
-<a id="jump2"></a>
-
 ## 微调
 
-<a id="jump2.1"></a>
 ### 1. 准备工作
 
 配置脚本前需要完成前置准备工作，包括：**环境安装**、**权重下载及转换**、**数据集准备及处理**。
 
-<a id="jump2.2"></a>
 ### 2. 配置参数
 
 【数据目录配置】
@@ -172,14 +144,13 @@ cd ..
 ```shell
 # 根据实际情况修改 ascend-toolkit 路径
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-NPUS_PER_NODE=16 # A3 系列设置为16，950 系列设置为8
+NPUS_PER_NODE=16 # Atlas A3训练系列产品设置为16，Ascend 950PR&950DT系列产品设置为8
 MASTER_ADDR=localhost
 MASTER_PORT=6000
 NNODES=1
 NODE_RANK=0
 ```
 
-<a id="jump2.3"></a>
 ### 3. 启动微调
 
 启动脚本如下：

@@ -20,10 +20,10 @@
 | PyTorch | 2.10.0 |
 | TorchNPU | 2.10.0.post7 |
 | torchvision | 0.25.0 |
-| Triton-Ascend | 按需安装，版本跟随 [社区推荐](https://github.com/triton-lang/triton-ascend) |
+| Triton-Ascend | 按需安装，预编译 wheel，版本需与 PyTorch、TorchNPU 配套 |
 | Transformers | 5.21.0 |
 | FSDPTurbo | main分支 |
-| fla-npu | v26.9.1，按需安装 |
+| fla-npu | 26.10.0，按需安装，预编译 wheel |
 | MindSpeed-Ops | 源码安装，按需安装 |
 
 ## 安装前准备
@@ -43,7 +43,7 @@ source /usr/local/Ascend/cann/set_env.sh
 
 ### 准备基础工具
 
-安装过程还需要 Git、Conda 和 pip。如果后续要编译扩展或者构建 fla-npu，还要准备与目标 CANN 匹配的编译工具链，以及 `gawk` 和 `cmake>=3.16`，具体要求以对应组件的安装说明为准。
+安装过程还需要 Git、Conda 和 pip。如果后续要编译扩展，还要准备与目标 CANN 匹配的编译工具链，以及 `gawk` 和 `cmake>=3.16`，具体要求以对应组件的安装说明为准。Triton-Ascend 和 fla-npu 都通过预编译 wheel 安装，不需要准备编译工具链。
 
 ```bash
 git --version
@@ -71,14 +71,14 @@ python --version
 
 ### 3. 安装 Triton-Ascend（按需）
 
-版本和安装方式以社区仓库 [triton-lang/triton-ascend](https://github.com/triton-lang/triton-ascend) 的说明为准，按社区推荐的配套版本安装。社区 README 给出的参考命令如下，其中的版本由 pip 解析到社区当前推荐版本：
+Triton-Ascend 以预编译 wheel 形式发布，直接从社区 wheel 源安装即可，不需要源码编译。这里不指定版本，由 pip 从该 wheel 源解析到最新版本：
 
 ```bash
 python -m pip install triton-ascend \
   --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi
 ```
 
-包和后端之间的配套关系，参见 [Triton-Ascend 安装指南](https://triton-ascend.readthedocs.io/zh-cn/latest/installation_guide.html)。需要提醒的是，后续安装其他依赖时可能会覆盖 Triton 的相关文件，一旦发生这种情况，要按社区说明重新修复并再执行一次导入检查——`pip list` 里显示的版本号正确，并不代表后端能正常工作。
+pip 选中的版本仍要与 PyTorch、TorchNPU 和 CANN 配套，配套关系见 [Triton-Ascend 安装指南](https://triton-ascend.readthedocs.io/zh-cn/latest/installation_guide.html) 和社区仓库 [triton-lang/triton-ascend](https://github.com/triton-lang/triton-ascend)，装完用下面的[检查依赖和导入](#检查依赖和导入)命令确认实际版本。如果需要复现某一套组合，把版本固定成 `triton-ascend==<版本>` 再安装即可。较老的 Triton-Ascend（3.2.0 及以下）不能和社区 Triton 共存，如果解析到这类版本，需要先卸载社区 Triton 再安装。另外，后续安装其他依赖时可能会覆盖 Triton 的相关文件，一旦发生这种情况，要按社区说明重新安装 wheel 并再执行一次导入检查——`pip list` 里显示的版本号正确，并不代表后端能正常工作。
 
 ### 4. 获取代码并安装 FSDPTraining 与 FSDPTurbo
 
@@ -96,7 +96,7 @@ cd FSDPTraining
 
 ### 5. 按模型安装额外依赖
 
-不同模型对算子库的要求不一样。Toy 示例不走 Qwen3.5 的 GDN AscendC 路径，所以不需要为它编译 fla-npu，也不需要安装 MindSpeed-Ops。其他模型按各自配置选择：
+不同模型对算子库的要求不一样。Toy 示例不走 Qwen3.5 的 GDN AscendC 路径，所以不需要安装 fla-npu，也不需要安装 MindSpeed-Ops。其他模型按各自配置选择：
 
 | 场景 | 额外准备 |
 | --- | --- |
@@ -105,27 +105,38 @@ cd FSDPTraining
 | DeepSeek | 使用对应的 FSDPTurbo 模型适配，按模型指南准备配置、权重和数据 |
 | TensorBoard 观测 | 额外执行 `python -m pip install tensorboard` |
 
-下面以 Qwen3.5 使用的 fla-npu 为例，给出源码构建流程。这些命令在 FSDPTraining 根目录执行，开始之前先用系统包管理器装好 `gawk` 和所需的编译工具：
+下面以 Qwen3.5 使用的 fla-npu 为例。fla-npu 提供预编译 wheel，wheel 内置 OPP 和 op_api，装好即可使用，不需要编译，也不需要 `gawk`、`cmake` 之类的构建工具。按训练设备选择对应的包：
+
+| 训练设备 | 包名 |
+| --- | --- |
+| Ascend 950PR&950DT系列产品 | flash-linear-attention-npu-a5 |
+| Atlas A3训练系列产品 | flash-linear-attention-npu-a3 |
+| Atlas A2训练系列产品 | flash-linear-attention-npu-a2 |
+
+下面的命令在 FSDPTraining 根目录执行：
 
 ```bash
-python -m pip install "cmake>=3.16"
+# 以 Ascend 950PR&950DT系列产品为例
+# Atlas A3训练系列产品换成 flash-linear-attention-npu-a3
+# Atlas A2训练系列产品换成 flash-linear-attention-npu-a2
+python -m pip install flash-linear-attention-npu-a5==26.10.0 \
+  --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/
 cd ..
-git clone --branch v26.9.1 https://github.com/flashserve/flash-linear-attention-npu.git
-cd flash-linear-attention-npu
-python -m pip install -r requirements.txt
-python scripts/check_npu_env.py
-# 以 A2 为例；A3 使用 ascend910_93，950 使用 ascend950。
-FLA_NPU_SOC=ascend910b python scripts/build_wheel.py
-# 选择本次构建、与目标芯片对应的唯一 wheel；不要混入历史构建产物。
-python -m pip install --force-reinstall --no-deps dist/本次构建的wheel文件名.whl
-cd ..
-python flash-linear-attention-npu/scripts/check_packaged_wheel_api.py
 git clone https://gitcode.com/Ascend/MindSpeed-Ops.git
 python -m pip install -e ./MindSpeed-Ops --no-build-isolation --no-deps
 cd FSDPTraining
 ```
 
-上面命令里的 wheel 路径用的是占位符，执行前要替换成本次构建实际生成的文件名。安装完成后建议先离开 fla-npu 的源码目录，再执行包接口检查，这样才能确认用的是装进环境里的产物，而不是源码目录里的模块。`--no-deps` 只适用于前面已经把依赖都装好的场景，它跳过的是依赖解析，并不代表依赖错误可以被忽略。构建要求和模型专用检查分别参见 [fla-npu v26.9.1](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.9.1/README.md) 和 [Qwen3.5 使用指南](../../../examples/qwen3_5/README.md)。
+wheel 也可以从 [fla-npu 26.10.0 Release](https://github.com/flashserve/flash-linear-attention-npu/releases/tag/v26.10.0-release) 页面下载对应芯片和架构的文件，再执行 `python -m pip install <下载的wheel文件>`。wheel 的元数据要求 `torch`、`torch_npu` 不低于 2.7.1，pip 会据此解析依赖；如果前面的步骤已经把这些依赖装好，可以加 `--no-deps` 跳过依赖解析，但跳过解析并不代表依赖问题可以被忽略。wheel 的标签是 manylinux_2_34，要求 glibc 2.34 及以上；CANN 版本按目标芯片准备，Atlas A2训练系列产品、Atlas A3训练系列产品不低于 8.5.2，Ascend 950PR&950DT系列产品不低于 9.0.0。
+
+安装完成后，确认装进环境的是目标版本，并且 AscendC 接口齐全：
+
+```bash
+python -c "from importlib.metadata import version; print('fla-npu:', version('flash-linear-attention-npu-a5'))"
+python -c "import fla_npu; from fla_npu.ops import ascendc; names = ('chunk_fwd_o', 'chunk_kda_fwd', 'chunk_kda_bwd'); missing = [name for name in names if not hasattr(ascendc, name)]; assert not missing, f'missing fla-npu AscendC APIs: {missing}'; print('AscendC API check passed.')"
+```
+
+第一条命令用的是包名，换成 Atlas A2训练系列产品或 Atlas A3训练系列产品时要同步替换。如果当前目录下有 fla-npu 的源码，建议先切到其他目录再执行检查，这样才能确认用的是 wheel 装进环境的产物，而不是源码目录里的模块。wheel 的版本说明参见 [fla-npu 26.10.0](https://github.com/flashserve/flash-linear-attention-npu/blob/v26.10.0-release/README.md) 。
 
 ## 安装验证
 
