@@ -1,0 +1,129 @@
+# FLUX.3 Image Klein full-parameter fine-tuning on precomputed cache.
+
+parallel:
+  tensor_parallel_size: 1
+  fully_shard_parallel_size: auto
+  fsdp_plan:
+    apply_modules:
+      - timestep_embedder
+      - target_timestep_embedder
+      - early_stream_modulations.{*}
+      - single_stream_modulations.{*}
+      - context_embedder
+      - txt_mode_blocks.{*}
+      - x_embedders.{*}
+      - mode_blocks.image.{*}
+      - mode_blocks.image_cond.{*}
+      - single_transformer_blocks.{*}
+      - norm_out
+      - proj_out
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: bf16
+    cast_forward_inputs: false
+    cpu_offload: false
+  ring_attention_size: 1
+  ulysses_parallel_size: 1
+  expert_parallel_size: 1
+  expert_fully_shard_parallel_size: 1
+
+data:
+  dataset_param:
+    dataset_type: flux3_image_klein_precomputed
+    preprocess_parameters: {}
+    basic_parameters:
+      dataset_dir: ../data/flux3_klein/cache
+      dataset_repeat: 1
+      preload: true
+  dataloader_param:
+    pin_memory: true
+    shuffle: true
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 0
+    enable_preload: false
+
+model:
+  model_id: flux3_image_klein
+  model_name_or_path: &HF_MODEL_LOAD_PATH ../model/transformer
+  attn_implementation: sdpa
+  dtype: bf16
+  # Model-side flow-matching switches read by FSDPTurbo's Flux3ForTraining.
+  num_sigma_steps: 16
+  enable_bsmntw_weight: false
+  enable_deterministic_timestep: false
+  enable_loss_replay_debug: false
+
+features:
+  # 256px latent training fits comfortably without activation recompute.
+  recompute: false
+  recompute_plan:
+    apply_modules:
+      - txt_mode_blocks.{*}
+      - mode_blocks.image.{*}
+      - mode_blocks.image_cond.{*}
+      - single_transformer_blocks.{*}
+    use_reentrant: false
+  loss_cfg:
+    loss_type: raw
+    router_aux_loss_coef: 0.0
+
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 1.0e-4
+  lr_decay_style: constant
+  lr_warmup_ratio: 0.0
+  lr_min: 1.0e-4
+  weight_decay: 0.01
+  train_iters: 300
+  clip_grad: 1.0
+  clip_grad_foreach: true
+  optimizer: adamw
+  adam_fused: true
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_eps: 1.0e-8
+  init_model_with_meta_device: true
+  load: *HF_MODEL_LOAD_PATH
+  load_format: hf
+  load_strict: true
+  load_rank0_and_broadcast: false
+  no_load_optim: true
+  no_load_rng: true
+  save_format: dcp
+  save_interval: 1000
+  no_save_optim: true
+  no_save_rng: true
+  use_deter_comp: false
+  plugin:
+    - fsdp_training/models/flux3_image_klein
+    - fsdp_training/data/datasets/flux3_image_klein
+
+tools:
+  profile:
+    enable: false
+    profile_type: static
+    ranks: [0]
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: false
+      with_cpu: true
+      save_path: ./profiling
+      start_step: 10
+      end_step: 11
+      data_simplification: false
+      aic_metrics_type: PipeUtilization
+  memory_profile:
+    enable: false
+    start_step: 1
+    end_step: 2
+    save_path: ./memory_snapshot
+    dump_ranks: [0]
+    stacks: all
+    max_entries: null
+    mem_info: false
