@@ -18,9 +18,9 @@ from fsdp_training.checkpoint.utils import retie_embeddings
 from fsdp_training.config.config_manager import ConfigManager
 from fsdp_training.distributed.parallel_state import init_parallel_state
 from fsdp_training.distributed.torch_parallelize import ParallelApplier
-from fsdp_training.inference.adapters import build_adapter
-from fsdp_training.inference.infer_engine import InferEngine
-from fsdp_training.inference.modality import validate_inference_modality_plan
+from fsdp_training.tasks.inference.adapters import build_adapter
+from fsdp_training.tasks.inference.infer_engine import InferEngine
+from fsdp_training.tasks.inference.modality import validate_inference_modality_plan
 from fsdp_training.log import init_logger, print_rank
 from fsdp_training.models.modelhub import ModelHub
 from fsdp_training.params.inference_args import InferenceArguments

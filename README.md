@@ -1,6 +1,6 @@
 # FSDPTraining
 
-FSDPTraining是面向昇腾平台的大模型端到端训练最佳实践项目，面向大语言、多模态理解、多模态生成和全模态模型等应用场景，以PyTorch FSDP2为分布式后端，提供全参数训练、LoRA微调和原生推理入口。
+FSDPTraining是面向昇腾平台的大模型端到端训练最佳实践项目，面向大语言、多模态理解、多模态生成和全模态模型等应用场景，以PyTorch FSDP2为分布式后端，提供全参数训练、LoRA微调、原生推理和评测入口。
 
 框架通过统一YAML配置和插件机制组织模型、数据集、并行策略及训练特性，覆盖数据准备、训练编排、检查点管理、断点续训和权重转换等流程。数据侧提供数据集注册、预处理、序列打包、分布式采样和异步预取；检查点侧支持Hugging Face safetensors与DCP权重的双向转换，并通过DCP保存和恢复模型、优化器、随机数及数据加载状态。新增模型或数据集可通过插件注册和适配接口接入训练流程。
 
@@ -39,14 +39,13 @@ FSDPTraining/
  │   ├── distributed           # 设备网格与分布式并行
  │   ├── envs                  # 环境变量管理
  │   ├── features              # 训练优化特性接入
- │   ├── inference             # 原生推理入口与适配器
  │   ├── log                   # 日志、训练指标与TensorBoard
  │   ├── loss                  # 损失计算
  │   ├── models                # 模型注册与适配
  │   ├── ops                   # 算子与FSDP适配
  │   ├── optimizer             # 优化器、梯度裁剪与学习率调度
  │   ├── params                # 参数定义
- │   ├── tasks                 # LoRA权重合并等任务工具
+ │   ├── tasks                 # 推理、评测与LoRA权重合并等任务入口
  │   ├── tools                 # 性能采集与内存快照
  │   ├── train                 # 训练入口与训练循环
  │   └── utils                 # 公共工具
@@ -73,6 +72,7 @@ FSDPTraining/
 - **任务与工具**：使用LoRA微调、原生推理、权重转换和训练性能分析工具。
   - [LoRA微调](docs/zh/tasks/lora_finetune.md)
   - [原生推理](docs/zh/tasks/inference.md)
+  - [评测框架](docs/zh/tasks/evaluation.md)
   - [权重转换](docs/zh/tools/checkpoint_converter.md)
   - [性能数据采集](docs/zh/tools/profiling.md)
 - **开发与贡献**：接入新模型与数据集，运行测试并贡献用例。

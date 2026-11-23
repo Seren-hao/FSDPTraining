@@ -13,6 +13,7 @@
   - [特性列表](features/_supported_features.md)
 - 任务
   - [推理](tasks/inference.md)
+  - [评测](tasks/evaluation.md)
   - [LoRA 微调](tasks/lora_finetune.md)
 - 工具
   - [性能数据采集](tools/profiling.md)

@@ -3,7 +3,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from fsdp_training.evaluation.string_utils import process_answer
+from fsdp_training.tasks.evaluation.string_utils import process_answer
 from fsdp_training.log import print_rank
 
 from .impl_base import BaseEvaluator

@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from fsdp_training.evaluation.eval_datasets import VQA2ValDataset, get_eval_dataset
-from fsdp_training.evaluation.eval_datasets.vqa2_dataset import VQA
-from fsdp_training.evaluation.eval_impl import VQA2Evaluator, get_eval_impl
-from fsdp_training.evaluation.string_utils import process_answer
+from fsdp_training.tasks.evaluation.eval_datasets import VQA2ValDataset, get_eval_dataset
+from fsdp_training.tasks.evaluation.eval_datasets.vqa2_dataset import VQA
+from fsdp_training.tasks.evaluation.eval_impl import VQA2Evaluator, get_eval_impl
+from fsdp_training.tasks.evaluation.string_utils import process_answer
 
 
 QUESTIONS = {

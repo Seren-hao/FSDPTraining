@@ -1,6 +1,6 @@
 # FSDPTraining 原生推理
 
-FSDPTraining 提供原生推理入口 `fsdp_training.inference.inference_runner`。它复用训练使用的 ModelHub、ParallelApplier，以及 HF/DCP checkpointer，支持分布式推理，并把结果保存为 JSON。
+FSDPTraining 提供原生推理入口 `fsdp_training.tasks.inference.inference_runner`。它复用训练使用的 ModelHub、ParallelApplier，以及 HF/DCP checkpointer，支持分布式推理，并把结果保存为 JSON。
 
 推理加载的是 HF（或 DCP）格式权重，权重可以是原始 HF 权重，也可以是 LoRA 合并后的权重（见 [LoRA 微调](lora_finetune.md)）。
 
@@ -97,13 +97,20 @@ inference:
 | `generation.repetition_penalty` | `1.0` | 重复惩罚 |
 | `generation.use_cache` | `true` | 是否使用 KV cache |
 
+## 路径说明
+
+- 模块入口使用 Python 包路径 `fsdp_training.tasks.inference.inference_runner`。请在仓库根目录执行，或先通过 `pip install -e .` 安装本包。
+- `model.model_name_or_path`、`inference.load`、`inference.processor_path`、`inference.data_path` 和 `inference.output_path` 都可以使用绝对路径。使用相对路径时，路径按**启动命令的当前工作目录**解析，不按 YAML 文件所在目录解析。
+- 输入 JSON 中 `image` 和 `video` 的相对路径同样按**启动命令的当前工作目录**解析。
+- `inference.plugin` 是 Python 模块路径，不是文件路径。`fsdp_training/models/qwen3_5_moe` 会被转换为 `fsdp_training.models.qwen3_5_moe` 后导入。
+
 ## 启动推理
 
 ```shell
 source /usr/local/Ascend/cann/set_env.sh
 
 torchrun --nproc_per_node 8 --master_port 6001 \
-  -m fsdp_training.inference.inference_runner \
+  -m fsdp_training.tasks.inference.inference_runner \
   /path/to/inference.yaml \
   "model.model_name_or_path=/path/to/hf_weights" \
   "inference.load=/path/to/hf_weights" \

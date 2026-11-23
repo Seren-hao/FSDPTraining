@@ -6,9 +6,9 @@ os.environ["USE_TF"] = "FALSE"
 import torch.distributed as dist
 
 from fsdp_training.config.config_manager import ConfigManager
-from fsdp_training.evaluation.eval_datasets import get_eval_dataset
-from fsdp_training.evaluation.eval_impl import get_eval_impl
-from fsdp_training.inference.inference_runner import InferenceRunner
+from fsdp_training.tasks.evaluation.eval_datasets import get_eval_dataset
+from fsdp_training.tasks.evaluation.eval_impl import get_eval_impl
+from fsdp_training.tasks.inference.inference_runner import InferenceRunner
 from fsdp_training.log import print_rank
 from fsdp_training.params.evaluation_args import EvaluationArguments
 

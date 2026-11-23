@@ -1,6 +1,6 @@
 import pytest
 
-from fsdp_training.inference.modality import (
+from fsdp_training.tasks.inference.modality import (
     sample_uses_visual_tower,
     validate_inference_modality_plan,
     visual_tower_is_sharded,

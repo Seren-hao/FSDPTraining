@@ -1,12 +1,12 @@
 # 评测框架
 
-FSDPTraining 提供评测入口 `fsdp_training.evaluation.evaluation_runner`。它复用[原生推理](inference.md)完成模型构建、FSDP2 分片、权重加载和文本生成，再把逐条生成结果交给评测器打分，输出预测文件和评测指标。
+FSDPTraining 提供评测入口 `fsdp_training.tasks.evaluation.evaluation_runner`。它复用[原生推理](inference.md)完成模型构建、FSDP2 分片、权重加载和文本生成，再把逐条生成结果交给评测器打分，输出预测文件和评测指标。
 
 评测框架由三部分组成：
 
-- **评测数据集**（`fsdp_training/evaluation/eval_datasets/`）：把原始评测数据转换为推理样本，同时提供打分所需标注；
-- **原生推理框架**（`fsdp_training/inference/`）：分布式生成模型回答，样本按 rank 分片并行推理；
-- **评测器**（`fsdp_training/evaluation/eval_impl/`）：接收每条预测，累计得分并计算最终指标。
+- **评测数据集**（`fsdp_training/tasks/evaluation/eval_datasets/`）：把原始评测数据转换为推理样本，同时提供打分所需标注；
+- **原生推理框架**（`fsdp_training/tasks/inference/`）：分布式生成模型回答，样本按 rank 分片并行推理；
+- **评测器**（`fsdp_training/tasks/evaluation/eval_impl/`）：接收每条预测，累计得分并计算最终指标。
 
 ## 支持评测任务
 
@@ -101,13 +101,19 @@ evaluation:
 | `max_samples` | `null` | 最多参与评测的样本数，`null` 表示全量；调试时可设置较小值 |
 | `result_output_path` | `./evaluation_outputs` | 预测结果和评测指标的保存目录 |
 
+## 路径说明
+
+- 模块入口使用 Python 包路径 `fsdp_training.tasks.evaluation.evaluation_runner`。请在仓库根目录执行，或先通过 `pip install -e .` 安装本包。
+- `evaluation.dataset_path`、`evaluation.result_output_path` 以及 `inference` 段的路径参数都支持绝对路径。使用相对路径时，路径按**启动命令的当前工作目录**解析，不按 YAML 文件所在目录解析。
+- `evaluation.dataset_path` 指向 VQA 数据根目录，目录内需要包含 `val2014/`、问题文件和标注文件。
+
 ## 启动评测
 
 ```shell
 source /usr/local/Ascend/cann/set_env.sh
 
 torchrun --nproc_per_node 8 --master_port 6001 \
-  -m fsdp_training.evaluation.evaluation_runner \
+  -m fsdp_training.tasks.evaluation.evaluation_runner \
   /path/to/evaluation.yaml \
   "model.model_name_or_path=/path/to/hf_weights" \
   "inference.load=/path/to/hf_weights" \
@@ -141,8 +147,8 @@ VQA v2.0 每个问题有 10 个人工标注答案，采用官方的 soft accurac
 
 ## 新增评测任务
 
-1. 在 `fsdp_training/evaluation/eval_datasets/` 新增数据集类：接收 `dataset_path` 和 `max_samples`，实现 `__len__` 和 `__getitem__`，每个样本返回推理输入（`text`，可选 `image`、`video` 或 `messages`）以及评测器所需的标注字段；
-2. 在 `fsdp_training/evaluation/eval_impl/` 新增评测器，继承 `BaseEvaluator` 并实现 `update`（收集单条预测并更新状态）和 `finalize`（计算指标、保存结果并返回指标字典）；
+1. 在 `fsdp_training/tasks/evaluation/eval_datasets/` 新增数据集类：接收 `dataset_path` 和 `max_samples`，实现 `__len__` 和 `__getitem__`，每个样本返回推理输入（`text`，可选 `image`、`video` 或 `messages`）以及评测器所需的标注字段；
+2. 在 `fsdp_training/tasks/evaluation/eval_impl/` 新增评测器，继承 `BaseEvaluator` 并实现 `update`（收集单条预测并更新状态）和 `finalize`（计算指标、保存结果并返回指标字典）；
 3. 在两个目录的 `__init__.py` 中分别把类注册进 `eval_dataset_dict` 和 `eval_impl_dict`，并使用同一个 key；
 4. 将配置中的 `evaluation.dataset_type` 设置为该 key。
 
