@@ -135,7 +135,16 @@ cd ..
 
 【计算实现配置】
 
-`gdn_implementation` 和 `causal_conv1d_implementation` 均支持 `eager`、`auto` 和 `ascendc`，并非只支持 AscendC。`eager` 使用 PyTorch 实现；`auto` 根据设备和可用依赖选择实现；`ascendc` 要求 NPU，且不会在 AscendC 不可用时静默回退。示例配置使用 `ascendc`，GDN 依赖见上面的 MindSpeed-Ops 安装说明。其他配置的性能和设备支持情况需按实际环境验证。
+建议沿用[示例配置](qwen3_5_35B_config.yaml)，将`model.gdn_implementation`和`model.causal_conv1d_implementation`都设为`ascendc`。这样可以固定使用AscendC融合算子，缺少所需依赖时会报错。依赖齐全时，两项都设为`auto`也会调用相同的算子。
+
+`auto`根据输入张量所在设备和可用依赖，按预设顺序选择实现。在本示例的NPU微调中，两个算子分别按下表选择。
+
+| 配置项 | `auto`在NPU上的选择顺序 |
+| --- | --- |
+| `gdn_implementation` | fla-npu和MindSpeed-Ops均可用时使用AscendC。缺少任一依赖时尝试调用Flash Linear Attention（`fla`）的分块GDN实现，此时需能导入`fla.ops.gated_delta_rule`。 |
+| `causal_conv1d_implementation` | 优先使用fla-npu的AscendC实现。fla-npu不可用而Triton可用时，优先使用MindSpeed-Ops的Triton卷积，无法导入该卷积时使用FSDPTurbo自带的Triton实现。fla-npu和Triton均不可用时使用PyTorch实现。 |
+
+需要用PyTorch实现做数值对照时，可将对应项设为`eager`。比较不同实现的训练性能时，建议固定设备、序列长度和批大小，比较预热后的每步耗时。
 
 【单机运行配置】
 以qwen3_5模型为例：
