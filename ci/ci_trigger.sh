@@ -23,12 +23,9 @@ trusted-host = mirrors.huaweicloud.com
 EOF
 
 # 将 FSDPTurbo 包复制到本仓库。
-# 先固定到该commit id
-TURBO_REF="${TURBO_REF:-b595afa9329c008fae7235945206a41808000560}"
 cd "${WORKSPACE}"
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
-git -C FSDPTurbo checkout --quiet --detach "${TURBO_REF}"
-echo "[CI] FSDPTurbo pinned: $(git -C FSDPTurbo log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M')"
+echo "[CI] FSDPTurbo: $(git -C FSDPTurbo log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M')"
 cp -r FSDPTurbo/fsdp_turbo "${WORKSPACE}/CODE/"
 cd "${WORKSPACE}/CODE"
 

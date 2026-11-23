@@ -104,6 +104,9 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             # explicitly disabled: host-offload Engram needs EP>1, so drop its
             # layer ids to run the first smoke loss without sharding it.
             model_args = replace(model_args, engram_layer_ids=(), engram_num_embeddings=())
+        # Turbo now selects mHC implementations through ops. Preserve Training's
+        # existing switch, including the eager default when fusion is disabled.
+        mhc_backend = "ascendc" if getattr(config, "use_fused_mhc", False) else "eager"
         model = build_deepseek_v41_model(
             model_args=model_args,
             tokenizer=tokenizer,
@@ -111,7 +114,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_sparse_flash_attn=getattr(config, "use_sparse_flash_attn", False),
             use_fused_lightning_indexer=getattr(config, "use_fused_lightning_indexer", False),
             use_fused_compressor=getattr(config, "use_fused_compressor", False),
-            use_fused_mhc=getattr(config, "use_fused_mhc", False),
+            ops={"mhc_pre_sinkhorn_premix": mhc_backend, "mhc_post": mhc_backend},
             use_triton_inplace_rope=getattr(config, "use_triton_inplace_rope", False),
             use_deepgemm_wo_a=getattr(config, "use_deepgemm_wo_a", False),
             use_fused_partial_rotary=getattr(config, "use_fused_partial_rotary", False),

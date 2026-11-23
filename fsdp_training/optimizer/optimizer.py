@@ -165,7 +165,7 @@ class MultiOptimizer(Optimizer, Stateful):
 def _wrap_host_engram_optimizer(model, tables, optimizer, lr, betas, eps):
     """Combine the dense optimizer with Turbo's Host Engram optimizer."""
     from fsdp_turbo.models.deepseek.deepseek_v41.engram.engram_optimizer import ActiveRowAdam
-    from fsdp_turbo.quantization.cache import hook_optimizer_step
+    from fsdp_turbo.quantization import hook_optimizer_step
 
     # Dense parameters keep the Training optimizer; Host rows use Turbo's sparse Adam.
     sparse_optimizer = ActiveRowAdam([table.weight for table in tables], lr=lr, betas=betas, eps=eps)

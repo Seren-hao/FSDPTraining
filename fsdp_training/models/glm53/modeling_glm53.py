@@ -9,7 +9,6 @@ from transformers import GlmMoeDsaConfig
 from fsdp_turbo.memory.chunk_loss.chunk_loss import ChunkLoss, calculate_lm_loss
 from fsdp_turbo.models.glm.glm53 import Glm53ForCausalLM
 from fsdp_turbo.models.glm.glm53.modeling_glm53 import Glm53CausalLMOutput
-from fsdp_turbo.quantization.mx_formats.mx_gmm import MXFP8GMM
 
 from fsdp_training.params.feature_args import ChunkLossPlanConfig, FeatureArguments
 from fsdp_training.params.model_args import ModelArguments
@@ -47,8 +46,12 @@ class Glm53TrainingModel(Glm53ForCausalLM):
 
     @torch.no_grad()
     def _init_weights(self, module: torch.nn.Module) -> None:
-        # MXFP8 conversion changes the expert class before the trainer initializes shards.
-        if isinstance(module, MXFP8GMM):
+        # Quantized experts retain fused projection weights after conversion.
+        if (
+            getattr(module, "_quant_config", None) is not None
+            and hasattr(module, "gate_up_proj")
+            and hasattr(module, "down_proj")
+        ):
             torch.nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
             torch.nn.init.normal_(module.down_proj, std=self.config.initializer_range)
         else:

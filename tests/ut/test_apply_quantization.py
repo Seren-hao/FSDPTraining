@@ -40,14 +40,13 @@ def _install_converter(monkeypatch, build_model_converter):
     module_names = (
         "fsdp_turbo",
         "fsdp_turbo.quantization",
-        "fsdp_turbo.quantization.converter",
     )
     for module_name in module_names:
         module = types.ModuleType(module_name)
         module.__path__ = []
         monkeypatch.setitem(sys.modules, module_name, module)
 
-    converter_module = types.ModuleType("fsdp_turbo.quantization.converter.model_converter")
+    converter_module = types.ModuleType("fsdp_turbo.quantization")
     converter_module.build_model_converter = build_model_converter
     monkeypatch.setitem(sys.modules, converter_module.__name__, converter_module)
 

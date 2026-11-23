@@ -90,6 +90,8 @@ def test_recompute_composes_op_replay_and_mxfp8_contexts():
             "cache_ops": ["aten.mm.default"],
         }],
     ))
+    applier.config.quantization_plan.quant_recipe = "mxfp8"
+    applier.config.enable_quantization = True
     applier.swap_manager = Mock()
     applier.swap_manager.get_cache.return_value = "cache"
     model = nn.Linear(2, 2)
@@ -100,9 +102,11 @@ def test_recompute_composes_op_replay_and_mxfp8_contexts():
             return_value=op_replay_context_fn,
         ) as build_op_replay,
         patch("fsdp_turbo.memory.recompute.recompute.recompute_modules") as recompute_modules,
+        patch("fsdp_turbo.quantization.mark_module_for_recompute", create=True) as mark_for_recompute,
         patch(
-            "fsdp_turbo.quantization.core.recompute_phase.mxfp8_recompute_context",
+            "fsdp_turbo.quantization.mxfp8_recompute_context",
             side_effect=lambda module: record("mxfp8"),
+            create=True,
         ),
     ):
         applier.apply_recompute_models(model)
@@ -123,7 +127,7 @@ def test_recompute_composes_op_replay_and_mxfp8_contexts():
 
     module = nn.Linear(2, 2)
     context_fn = context_fn_factory(module)
-    assert module._fsdp_turbo_activation_recompute is True
+    mark_for_recompute.assert_called_once_with(module)
     forward_context, recompute_context = context_fn()
     with forward_context:
         pass

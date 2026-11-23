@@ -84,10 +84,18 @@ class FeaturesApplier:
             compose_checkpoint_contexts,
             recompute_modules,
         )
-        from fsdp_turbo.quantization.core.recompute_phase import (
-            mark_module_for_recompute,
-            mxfp8_recompute_context,
+        quant_plan = self.config.quantization_plan
+        quant_recompute_aware = (
+            self.config.enable_quantization
+            and quant_plan is not None
+            and quant_plan.enable_fsdp_low_precision_all_gather
+            and quant_plan.fsdp_low_precision_all_gather_mode == "on-demand"
         )
+        if quant_recompute_aware:
+            from fsdp_turbo.quantization import (
+                mark_module_for_recompute,
+                mxfp8_recompute_context,
+            )
 
         plan = self.config.recompute_plan
         op_replay_context_fn = None
@@ -114,7 +122,7 @@ class FeaturesApplier:
             context_fns = []
             if op_replay_context_fn is not None:
                 context_fns.append(op_replay_context_fn)
-            if module is not None:
+            if module is not None and quant_recompute_aware:
                 mark_module_for_recompute(module)
                 context_fns.append(
                     lambda: (nullcontext(), mxfp8_recompute_context(module))
@@ -289,7 +297,7 @@ class FeaturesApplier:
         apply_chunkmbs_module(chunk_mbs_modules=chunk_mbs_modules, chunkmbs_cfg=plan)
 
     def apply_optimizer_hook(self, model: torch.nn.Module, optimizer: torch.optim.Optimizer):
-        from fsdp_turbo.quantization.cache import hook_optimizer_step
+        from fsdp_turbo.quantization import hook_optimizer_step
 
         hook_optimizer_step(model, optimizer)
 
@@ -307,7 +315,7 @@ class FeaturesApplier:
                 and quantization_plan.fsdp_low_precision_all_gather_mode == "on-demand"
             )
 
-            from fsdp_turbo.quantization.converter.model_converter import build_model_converter
+            from fsdp_turbo.quantization import build_model_converter
 
             model_converters = build_model_converter(quantization_plan)
             model_converters.convert(model)
