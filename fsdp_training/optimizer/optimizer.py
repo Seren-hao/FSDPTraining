@@ -289,7 +289,12 @@ def build_optimizer(
     mem_fraction_static: float = 0.8,
 ) -> "torch.optim.Optimizer":
     # Detect the storage capability without importing Turbo for ordinary models.
-    tables = [module for module in model.modules() if getattr(module, "uses_host_offload", False)]
+    tables = [
+        module
+        for module in model.modules()
+        if getattr(module, "uses_host_offload", False)
+        and getattr(getattr(module, "weight", None), "requires_grad", False)
+    ]
     if tables:
         # Host weights must not enter the dense optimizer because their gradients
         # are accumulated as active rows outside the ordinary parameter.grad path.

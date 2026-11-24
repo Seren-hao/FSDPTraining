@@ -434,6 +434,7 @@ class DistributedCheckpointer(CheckpointerBase):
                     print_rank(logger.info, "Waiting for previous DCP saving session to end...")
                 cls.dcp_save_future.result()
                 cls.dcp_save_future = None
+                gc.collect()
                 # block until all the ranks resolve their previous dcp async saving
                 dist.barrier()
 
