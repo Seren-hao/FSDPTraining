@@ -54,12 +54,19 @@ model:
   dtype: null
   head_compute_dtype: bf16
   enable_engram: true
-  use_sparse_flash_attn: false
   use_fused_lightning_indexer: false
-  use_fused_compressor: false
-  use_fused_mhc: false
-  use_fused_vision_flash_attn: false
   engram_gate_impl: eager
+
+  ops_sparse_flash_mla: eager
+  ops_compressor: eager
+  ops_hf32_linear: ascendc
+  ops_einsum: eager
+  ops_vision_flash_attention: eager
+  ops_rope: ascendc
+  ops_inplace_rope: eager
+  ops_partial_rope: eager
+  ops_mhc_pre_sinkhorn_premix: eager
+  ops_mhc_post: eager
 
 features:
   loss_cfg:

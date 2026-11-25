@@ -72,15 +72,20 @@ model:
   head_compute_dtype: bf16
   engram_storage_backend: elastic_buffer
   enable_engram: true
-  use_sparse_flash_attn: true
   use_fused_lightning_indexer: true
-  use_fused_compressor: true
-  use_fused_mhc: true
-  use_triton_inplace_rope: true
-  use_fused_vision_flash_attn: true
   use_fused_clipped_swiglu: true
   engram_gate_impl: pypto
   use_tnd_vision_flash_attn: true
+  ops_sparse_flash_mla: ascendc
+  ops_compressor: ascendc
+  ops_hf32_linear: ascendc
+  ops_einsum: eager
+  ops_vision_flash_attention: ascendc
+  ops_rope: ascendc
+  ops_inplace_rope: triton
+  ops_partial_rope: triton
+  ops_mhc_pre_sinkhorn_premix: ascendc
+  ops_mhc_post: ascendc
 features:
   enable_quantization: false
   quantization_plan:

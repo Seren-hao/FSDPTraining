@@ -99,6 +99,9 @@ python -m pip install -e ../FSDPTurbo
 - 图像输入由 Turbo processor 组织为嵌套的 `ImageInput` 列表；本仓 `move_to_device` 原样保留该列表，由 Turbo 模型搬运内部 Tensor，无需模型声明图像透传字段。
 - `model.model_name_or_path`：模型/tokenizer 目录。
 - `model.config_path`：显式指定 Turbo 架构参数 JSON。
+- 算子后端通过`model.ops_<算子名>`配置，例如`model.ops_compressor: eager`，其中`eager`表示PyTorch实现。modeling扫描`model`下所有以`ops_`开头的字段，去掉前缀后传给Turbo；算子名和后端值由Turbo校验，未知算子或非法后端会报错。Training不维护固定算子名单，配置是否影响当前模型取决于模型是否调用对应算子。
+- 可通过命令行`model.ops_sparse_flash_mla=eager model.ops_compressor=eager`覆盖YAML；需要覆盖的字段应先在YAML的`model`中配置，值可以为`null`。未配置的字段不传入，`null`原样传递，由Turbo决定默认后端。DeepSeek-V4.1的`ops_partial_rope`默认使用`eager`以保留FP32旋转系数，其他算子按注册表优先级选择。
+- POC配置的稀疏注意力、compressor、mHC和视觉注意力使用`ascendc`，`ops_inplace_rope`和`ops_partial_rope`使用`triton`；CI小模型的这些算子均使用`eager`。两份配置的`ops_hf32_linear`和`ops_rope`均使用`ascendc`，`ops_einsum`均使用`eager`。
 - `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek 底层调用 Turbo 的分块输出头，保持 `features.loss_cfg.loss_type: raw`。`chunkloss_plan.apply_module` 设置为 `model.head`，`chunk_size` 为正整数（示例为 512），表示每个 chunk 中的 token 数量上限；`impl_type` 仅支持 `legacy`，暂不支持 CCE。旧的 `model.chunk_loss`、`model.chunk_loss_size` 配置应删除。
 - `features.recompute`：当前对 `model.layers.{*}.ffn` 和 `model.vision.blocks.{*}.mlp` 开启重计算，未包含MHCPre；不要将配置扩大到整个解码层或注意力模块。
 - 优化器和学习率调度统一使用 `training.optimizer`、`lr`、`lr_decay_style`、`lr_warmup_ratio`、`lr_min` 等通用配置。没有 Host Engram 表时保持原有优化器流程；存在时，通用构建器排除 Host 表后构建 dense 优化器（保留参数分组、EP 和学习率缩放），由本仓 `MultiOptimizer` 组合 dense 优化器与 Turbo `ActiveRowAdam`，传入 Host 表缓存的稀疏梯度并管理梯度清理。Training 的 `ModelState` 保存模型权重、Host 表及元数据，`OptimizerState` 保存普通和稀疏优化器状态。scheduler 走通用 `MultiLRScheduler` 分支，按相同的 warmup/decay 规则调度各子优化器，以 `dense`、`engram_sparse` 为键保存状态；不再读取旧的 `model_optimizer` checkpoint、scheduler 列表格式或数字键格式。
