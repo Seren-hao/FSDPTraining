@@ -16,7 +16,6 @@ from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
 from fsdp_training import envs
 from fsdp_training.checkpoint.broadcast_utils import rank0_load_and_broadcast_hf_weights
 from fsdp_training.checkpoint.checkpointer import CheckpointerBase
-from fsdp_training.checkpoint.convert import WEIGHT_TRANSFORM_PIPELINES
 from fsdp_training.checkpoint.utils import get_checkpoint_name
 from fsdp_training.checkpoint.hf_utils import (
     load_hf_weights,
@@ -28,6 +27,7 @@ from fsdp_training.checkpoint.hf_utils import (
 )
 from fsdp_training.utils.constants import FILE_MODE
 from fsdp_training.utils.device import empty_cache, get_device_type, synchronize
+from fsdp_training.utils.register import ckpt_register
 from fsdp_training.log import print_rank
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ class HuggingFaceCheckpointer(CheckpointerBase):
         if safetensor_idx_path is not None:
             with open(safetensor_idx_path, "r", encoding="utf-8") as f:
                 fqn_to_filename_mapping = json.load(f)["weight_map"]
-        transform_cls = WEIGHT_TRANSFORM_PIPELINES.get(model_id, None)
+        transform_cls = ckpt_register.get(model_id, None)
         weight_transform = transform_cls(hf_dir=model_assets_dir, mtp_num_layers=mtp_num_layers) if transform_cls else None
         save_state = get_model_save_state(model = state["model"], enable_lora=enable_lora)
 
@@ -259,7 +259,7 @@ class HuggingFaceCheckpointer(CheckpointerBase):
             f"tie_emb={cfg.get('tie_word_embeddings', tcfg.get('tie_word_embeddings', '?'))}",
         )
 
-        transform_cls = WEIGHT_TRANSFORM_PIPELINES.get(model_id, None)
+        transform_cls = ckpt_register.get(model_id, None)
         weight_transform = transform_cls(hf_dir=path, mtp_num_layers=mtp_num_layers) if transform_cls else None
 
         original_num_threads = torch.get_num_threads()

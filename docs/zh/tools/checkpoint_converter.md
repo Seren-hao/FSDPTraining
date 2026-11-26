@@ -5,6 +5,28 @@
 FSDPTraining 可复用在线加载使用的 `WeightTransformPipeline`，独立完成
 Hugging Face safetensors 与 DCP checkpoint 的双向转换。
 
+### 转换器自动加载
+
+离线命令行工具按 `model_id` 按需加载内置转换器，不需要手动 import 或传入 `--plugin`。
+开发新模型时，只需在 `fsdp_training/models/<model_id>/convert.py` 中实现
+`WeightTransformPipeline`，并使用 `@ckpt_register.register("<model_id>")` 注册。
+模型目录名必须与注册 ID 一致，且为合法的 Python 标识符；无需修改公共注册表或维护模型清单。
+命令行入口在显式 `--plugin` 加载之后调用 `auto_loading_converter()` 完成自动加载。
+直接调用 Python API `hf_to_dcp()`、`dcp_to_hf()` 时，调用方需先导入对应转换模块，
+或调用 `import_plugin(["fsdp_training.models.<model_id>.convert"], strict=True)` 完成注册。
+
+`strict=True` 表示导入指定模块时，如果模块本身或其依赖缺失，立即抛出
+`ModuleNotFoundError`，保留原始错误和调用栈。默认 `strict=False` 则打印该错误并跳过该插件。
+自动加载使用严格模式，以便区分“转换模块不存在”和“转换模块内部缺少依赖”。
+
+例如 `--model_id qwen3_5_moe` 仅按需导入
+`fsdp_training.models.qwen3_5_moe.convert`，不会递归导入模型目录中的其他模块。
+转换模块及父包的 `__init__.py` 应保持轻量，避免导入无关训练或数据依赖。
+
+外部转换器、非标准文件路径或其他注册 ID 可继续使用 `--plugin` 指定转换模块，
+例如 `--plugin my_package.weight_converter`。已注册的转换器优先使用。
+建议指定具体模块；指定整个包会递归导入包内模块。
+
 ### HF 转 DCP
 
 ```bash
@@ -29,7 +51,7 @@ python -m fsdp_training.checkpoint.offline_converter dcp_to_hf \
 
 | 参数 | 说明 |
 |------|------|
-| `--model_id` | 已注册的权重转换 pipeline ID，例如 `qwen3_5_moe`。 |
+| `--model_id` | 权重转换 pipeline ID，例如 `qwen3_5_moe`；内置转换器按约定路径自动加载。 |
 | `--hf_dir` | `hf_to_dcp` 时为 HF 输入目录；`dcp_to_hf` 时为 HF 输出目录。 |
 | `--dcp_dir` | `hf_to_dcp` 时为 DCP 输出目录；`dcp_to_hf` 时为 DCP 输入目录。 |
 | `--origin_hf_dir` | 原始 HF 目录，提供 config、tokenizer 和分片布局，`dcp_to_hf` 必填。 |

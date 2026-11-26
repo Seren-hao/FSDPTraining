@@ -1,6 +1,8 @@
 """CPU regression tests using real safetensors, DCP I/O and Qwen3.5 transforms."""
 
 import json
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -9,6 +11,7 @@ from safetensors.torch import load_file, save_file
 from fsdp_training.checkpoint import offline_converter as cli
 from fsdp_training.checkpoint import offline_utils as utils
 from fsdp_training.utils.constants import LATEST_TXT
+from fsdp_training.utils.register import import_plugin
 
 
 def write_index(directory, shards):
@@ -25,6 +28,8 @@ def write_index(directory, shards):
 
 @pytest.fixture
 def hf_checkpoint(tmp_path):
+    # Python API callers explicitly register converters; only the CLI auto-loads.
+    import_plugin(["fsdp_training.models.qwen3_5_moe.convert"], strict=True)
     directory = tmp_path / "origin"
     directory.mkdir()
     config = {
@@ -279,6 +284,101 @@ def test_invalid_cli_arguments(extra, message, capsys):
     assert message in capsys.readouterr().err
 
 
-def test_unknown_pipeline():
+@pytest.mark.parametrize("model_id", ["unknown-model", "unknown_model"])
+def test_unknown_pipeline(model_id):
     with pytest.raises(ValueError, match="No weight transform pipeline registered"):
-        cli._build_required_transform("unknown-model", "unused")
+        cli._build_required_transform(model_id, "unused")
+
+
+def test_cli_lazily_loads_only_selected_converter(hf_checkpoint, tmp_path):
+    origin, weights, weight_map = hf_checkpoint
+    dcp = tmp_path / "lazy-dcp"
+    output = tmp_path / "lazy-export"
+    script = """
+import sys
+from fsdp_training.checkpoint import offline_converter as cli
+from fsdp_training.utils.register import ckpt_register
+
+assert not list(ckpt_register)
+origin, dcp, output = sys.argv[1:]
+try:
+    cli._build_required_transform("qwen3_5_moe", origin)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Python API should require explicit converter registration")
+assert not list(ckpt_register)
+cli.main(["hf_to_dcp", "--model_id", "qwen3_5_moe", "--hf_dir", origin, "--dcp_dir", dcp])
+cli.main(["dcp_to_hf", "--model_id", "qwen3_5_moe", "--hf_dir", output,
+          "--dcp_dir", dcp, "--origin_hf_dir", origin])
+assert list(ckpt_register) == ["qwen3_5_moe"]
+assert "fsdp_training.models.qwen3_5_moe.modeling_qwen3_5_moe" not in sys.modules
+assert not any(name.startswith("fsdp_training.models.toy_model") for name in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(origin), str(dcp), str(output)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert_export(output, weights, weight_map)
+
+
+def test_converter_dependency_error_is_preserved(monkeypatch):
+    from fsdp_training.utils import register
+
+    error = ModuleNotFoundError(
+        "No module named 'missing_converter_dependency'",
+        name="missing_converter_dependency",
+    )
+
+    def import_broken_converter(module_name):
+        raise error
+
+    monkeypatch.setattr(register.importlib, "import_module", import_broken_converter)
+    with pytest.raises(ModuleNotFoundError) as caught:
+        cli.main(["hf_to_dcp", "--model_id", "broken_converter", "--hf_dir", "in", "--dcp_dir", "out"])
+    assert caught.value is error
+
+
+def test_converter_module_must_register_requested_id(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "import_plugin", lambda plugin_list, **kwargs: None)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["hf_to_dcp", "--model_id", "unregistered_converter", "--hf_dir", "in", "--dcp_dir", "out"])
+    assert error.value.code == 2
+    assert "did not register" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("model_id", ["unknown-model", "unknown_model"])
+def test_unknown_cli_converter(model_id, capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["hf_to_dcp", "--model_id", model_id, "--hf_dir", "in", "--dcp_dir", "out"])
+    assert error.value.code == 2
+    assert "--plugin" in capsys.readouterr().err
+
+
+def test_explicit_plugin_does_not_trigger_builtin_import(monkeypatch):
+    from fsdp_training.utils.register import Register
+
+    registry = Register()
+    imports = []
+    conversions = []
+
+    def import_external_plugin(plugin_list, **kwargs):
+        imports.append(plugin_list)
+        assert plugin_list == ["external_converter"]
+        registry.register("external-plugin")(object())
+
+    monkeypatch.setattr(cli, "ckpt_register", registry)
+    monkeypatch.setattr(cli, "import_plugin", import_external_plugin)
+    monkeypatch.setattr(cli, "hf_to_dcp", lambda **kwargs: conversions.append(kwargs))
+    cli.main(["hf_to_dcp", "--model_id", "external-plugin", "--hf_dir", "in",
+              "--dcp_dir", "out", "--plugin", "external_converter"])
+    assert imports == [["external_converter"]]
+    assert conversions[0]["model_id"] == "external-plugin"
+
+
+def test_plugin_default_mode_still_tolerates_missing_module(capsys):
+    import_plugin(["missing_test_converter_plugin"])
+    assert "Import failed: missing_test_converter_plugin" in capsys.readouterr().out

@@ -6,19 +6,10 @@ from pathlib import Path
 import torch.distributed as dist
 
 from fsdp_turbo.models.minimax.minimax_h3 import MiniMaxH3ForTraining as TurboMiniMaxH3ForTraining
-from fsdp_training.checkpoint.convert import WEIGHT_TRANSFORM_PIPELINES
-from fsdp_training.checkpoint.minimax_h3_bf16_rounding import MiniMaxH3BF16WeightRounding
 from fsdp_training.distributed.parallel_state import get_parallel_state
 from fsdp_training.models.base_model import BaseModel, WeightInitMixin
 from fsdp_training.params.model_args import ModelArguments
 from fsdp_training.utils.register import model_register
-
-
-# Set to True to round initial HF weights through BF16 for numerical comparisons.
-ALIGN_BF16_ROUND = False
-
-if ALIGN_BF16_ROUND:
-    WEIGHT_TRANSFORM_PIPELINES["minimax_h3"] = MiniMaxH3BF16WeightRounding
 
 
 @model_register.register("minimax_h3")

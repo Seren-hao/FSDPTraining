@@ -3,25 +3,22 @@
 import argparse
 from typing import Optional, Sequence
 
-from fsdp_training.checkpoint.convert import (
-    WEIGHT_TRANSFORM_PIPELINES,
-    build_weight_transform,
-)
+from fsdp_training.checkpoint.convert import build_weight_transform
 from fsdp_training.checkpoint.offline_utils import (
     hf_to_dcp_sharded,
     merge_dcp_to_hf_sharded,
 )
+from fsdp_training.utils.register import ckpt_register, import_plugin
 
 
 def _build_required_transform(model_id: str, hf_dir: str):
-    transform = build_weight_transform(model_id, hf_dir=hf_dir)
-    if transform is None:
-        supported = ", ".join(sorted(WEIGHT_TRANSFORM_PIPELINES))
+    if model_id not in ckpt_register:
+        supported = ", ".join(sorted(ckpt_register))
         raise ValueError(
             f"No weight transform pipeline registered for model_id={model_id!r}. "
-            f"Supported model ids: {supported}"
+            f"Currently registered model ids: {supported}"
         )
-    return transform
+    return build_weight_transform(model_id, hf_dir=hf_dir)
 
 
 def hf_to_dcp(
@@ -121,6 +118,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def auto_loading_converter(model_id: str, parser: argparse.ArgumentParser) -> None:
+    """Register the selected built-in converter, reporting usage errors via the CLI parser."""
+    if model_id in ckpt_register:
+        return
+    if not model_id.isidentifier():
+        parser.error(f"Unregistered model_id={model_id!r}; use --plugin for nonstandard IDs.")
+    model_module = f"fsdp_training.models.{model_id}"
+    converter_module = f"{model_module}.convert"
+    try:
+        import_plugin([converter_module], strict=True)
+    except ModuleNotFoundError as error:
+        if error.name not in (model_module, converter_module):
+            raise
+        parser.error(
+            f"No converter module {converter_module!r}; provide --plugin for an external converter."
+        )
+    if model_id not in ckpt_register:
+        parser.error(
+            f"Module {converter_module!r} did not register a weight transform "
+            f"for model_id={model_id!r}."
+        )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -128,9 +148,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         parser.error("--num_workers must be greater than or equal to 0")
 
     if args.plugin:
-        from fsdp_training.utils.register import import_plugin
-
         import_plugin(args.plugin)
+
+    auto_loading_converter(args.model_id, parser)
 
     if args.command == "hf_to_dcp":
         hf_to_dcp(
