@@ -26,6 +26,7 @@ from fsdp_training.checkpoint.dcp_utils import (
     save_metadata,
 )
 from fsdp_training.checkpoint.hf_utils import find_safetensors_index
+from fsdp_training.checkpoint.quant_utils import copy_hf_assets, strip_quantization_config
 from fsdp_training.checkpoint.utils import get_checkpoint_name, read_metadata
 from fsdp_training.utils.constants import (
     DCP_CHECKPOINT_VERSION,
@@ -462,6 +463,9 @@ def merge_dcp_to_hf_sharded(
             )
         )
 
+    prepare_hf_export = getattr(weight_transform, "prepare_hf_export", None)
+    if prepare_hf_export is not None:
+        prepare_hf_export(assets_path)
     _save_hf_assets(assets_path, output_path)
 
     transform_lock = threading.Lock() if num_workers > 0 else None
@@ -487,4 +491,116 @@ def merge_dcp_to_hf_sharded(
 
     if index_file is not None:
         _save_hf_index(Path(index_file), output_path, written_parts)
+    set_directory_permissions(output_path)
+
+
+def _process_single_hf_weight_file(
+    idx: int,
+    safe_path: Path,
+    output_path: Path,
+    convert,
+    transform_lock: Optional[threading.Lock],
+):
+    """Convert one HF shard with ``convert(key, tensor) -> dict`` and save it under the same file name."""
+    state_dict = load_file(str(safe_path), device="cpu")
+    converted_state_dict = {}
+    lock_context = transform_lock if transform_lock is not None else nullcontext()
+    with lock_context:
+        for key, tensor in state_dict.items():
+            converted_state_dict.update(convert(key, tensor))
+    del state_dict
+    written = {}
+    if converted_state_dict:
+        converted_state_dict = {key: tensor.contiguous() for key, tensor in converted_state_dict.items()}
+        save_file(converted_state_dict, str(output_path / safe_path.name), metadata={"format": "pt"})
+        written = {
+            key: tensor.numel() * tensor.element_size()
+            for key, tensor in converted_state_dict.items()
+        }
+    return idx, safe_path.name, written
+
+
+def _convert_hf_weight_files(
+    hf_dir: str | Path,
+    save_dir: str | Path,
+    convert,
+    weight_transform,
+    num_workers: int,
+    desc: str,
+) -> Path:
+    """Run ``convert`` over every HF shard, keep the shard file names and write a matching index."""
+    hf_path = Path(hf_dir)
+    if not hf_path.is_dir():
+        raise NotADirectoryError(f"HF checkpoint directory does not exist: {hf_path}")
+    files = _list_hf_shard_files(hf_path)
+    output_path = _prepare_empty_output_dir(save_dir)
+
+    transform_lock = threading.Lock() if num_workers > 0 else None
+    tasks = [(idx, path, output_path, convert, transform_lock) for idx, path in enumerate(files)]
+    written_parts = [None] * len(tasks)
+    if num_workers > 0 and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = [executor.submit(_process_single_hf_weight_file, *task) for task in tasks]
+            for future in tqdm(as_completed(futures), total=len(futures), desc=desc):
+                idx, filename, written = future.result()
+                written_parts[idx] = (filename, written)
+    else:
+        for task in tqdm(tasks, desc=desc):
+            idx, filename, written = _process_single_hf_weight_file(*task)
+            written_parts[idx] = (filename, written)
+
+    _assert_transform_drained(weight_transform)
+    index_file = find_safetensors_index(hf_path)
+    if index_file is not None:
+        _save_hf_index(Path(index_file), output_path, written_parts)
+    return output_path
+
+
+def dequantize_hf_sharded(
+    hf_dir: str | Path,
+    save_dir: str | Path,
+    weight_transform,
+    num_workers: int = 0,
+) -> None:
+    """Convert a quantized HF checkpoint into a high-precision HF checkpoint.
+
+    Each tensor goes through ``weight_transform.dequantize``. A tensor emitted
+    after its group completes is written to the shard being processed, so the
+    output index is rebuilt from what was written. Every non-weight asset is
+    copied unchanged; only the stale ``quantization_config`` is removed from
+    ``config.json``.
+    """
+
+    def convert(key, tensor):
+        converted = weight_transform.dequantize(key, tensor)
+        return {} if converted is None else {converted[0]: converted[1]}
+
+    output_path = _convert_hf_weight_files(
+        hf_dir, save_dir, convert, weight_transform, num_workers, desc="Dequantizing HF shards"
+    )
+    copy_hf_assets(hf_dir, output_path)
+    strip_quantization_config(output_path / "config.json")
+    set_directory_permissions(output_path)
+
+
+def quantize_hf_sharded(
+    hf_dir: str | Path,
+    save_dir: str | Path,
+    origin_hf_dir: str | Path,
+    weight_transform,
+    num_workers: int = 0,
+) -> None:
+    """Convert a high-precision HF checkpoint back into the quantized format of ``origin_hf_dir``.
+
+    Each tensor goes through ``weight_transform.quantize``; the transform reads
+    the quantized layout from ``origin_hf_dir``. Non-weight assets, including
+    ``quantization_config``, are copied from ``origin_hf_dir``.
+    """
+    origin_path = Path(origin_hf_dir)
+    if not origin_path.is_dir():
+        raise NotADirectoryError(f"Original quantized HF directory does not exist: {origin_path}")
+    output_path = _convert_hf_weight_files(
+        hf_dir, save_dir, weight_transform.quantize, weight_transform, num_workers, desc="Quantizing HF shards"
+    )
+    copy_hf_assets(origin_path, output_path)
     set_directory_permissions(output_path)

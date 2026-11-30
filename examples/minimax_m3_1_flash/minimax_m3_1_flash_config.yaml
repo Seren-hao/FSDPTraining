@@ -1,0 +1,185 @@
+# 并行策略
+parallel:
+  fully_shard_parallel_size: auto
+  fsdp_plan:
+    apply_modules: # 如果要开prefetch的话，请不要随意修改apply_modules的顺序
+      # 视觉塔默认冻结，整体作为一个FSDP单元，逐层切分只会增加小通信
+      - model.vision_tower
+      - model.multi_modal_projector
+      - model.language_model.embed_tokens
+      - model.language_model
+      - model.language_model.layers.{*}
+      - model.language_model.layers.{*}.mlp.experts
+      - lm_head
+    hook_modules:
+      - model.language_model.layers.{*}
+    param_dtype: bf16
+    reduce_dtype: fp32
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ulysses_parallel_size: 1 # 开启 ulysses-cp 时, 请将 model 的 attn_implementation 设置为 flash_attention_2
+  expert_parallel_size: 4 # 必须能整除模型的128个路由专家
+  ep_plan:
+    apply_modules:
+      - model.language_model.layers.{*}.mlp.experts
+    dispatcher: all2all
+    use_npu_fused_ops: true
+    # 把热点专家复制到空闲EP rank，只支持 all2all 和 allgather
+    enable_ep_balance: true
+    max_dup_experts_num: 2
+
+### 数据相关配置
+data:
+  dataset_param:
+    dataset_type: lf
+    #数据集属性
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+
+    # 数据预处理
+    preprocess_parameters:
+      model_name_or_path: &HF_MODEL_PATH ./ckpt/hf_path/MiniMax-M3.1-Flash-bf16 # 替换为反量化后的BF16 HF权重
+      trust_remote_code: true
+      use_fast_tokenizer: true
+      split_special_tokens: false
+      image_max_pixels: 16384
+      image_min_pixels: 3136
+      video_max_pixels: 16384
+      video_min_pixels: 0
+      video_fps: 1.0
+      video_maxlen: 8
+
+    basic_parameters:
+      cutoff_len: 16384
+      template: minimax_m3_vl
+      train_on_prompt: false
+      mask_history: false
+      dataset_dir: ./data/COCO2017
+      dataset: ./data/COCO2017/mllm_format_llava_instruct_data.json
+      cache_dir: ./cache_dir/minimax_m3_1_flash
+      overwrite_cache: true
+      preprocessing_batch_size: 8
+      preprocessing_num_workers: null
+      max_samples: null
+
+  # 数据加载
+  dataloader_param:
+    pin_memory: true
+    shuffle: true
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 4
+    collate_param:
+      collator_id: qwen3vl
+      ignore_pad_token_for_loss: true
+      pad_to_multiple_of: 8
+    enable_preload: true
+
+# 模型配置
+model:
+  model_id: minimax_m3_1_flash
+  model_name_or_path: *HF_MODEL_PATH
+  # config 由 FSDPTurbo 的模型包注册到 AutoConfig，不使用 HF 目录里的远程代码
+  trust_remote_code: false
+  attn_implementation: flash_attention_2 # 稠密文本层和视觉塔
+  # msa_implementation: ascendc # 稀疏文本层；可选 eager | sdpa | flash_attention_2 | ascendc，不设置时沿用 attn_implementation
+  # 冻结部分模块
+  freeze:
+    - model.vision_tower
+
+# 优化特性配置
+features:
+  # 共享 swap 缓存配置，capacity_mb < 0 表示不做容量管理
+  swap_plan:
+    capacity_mb: -1
+    keep_rate: 0.0
+    enable_prefetch: true
+    cpu_arena_slab_size_mb: null
+    cpu_arena_pool_policy: standard
+    pin_memory: true
+    eviction_policy: fifo
+  # loss 配置
+  loss_cfg:
+    loss_type: default   # If you want raw loss in model, loss_type can be set to "raw".
+    router_aux_loss_coef: 0.0
+  # 重计算配置
+  recompute: true
+  recompute_plan:
+    apply_modules:
+      - model.vision_tower.layers.{*}
+      - model.language_model.layers.{*}
+    op_replay_scopes:
+      - name: minimax_m3_text_attention
+        apply_modules:
+          - model.language_model.layers.{*}.self_attn
+        cache_ops:
+          - npu.npu_fusion_attention.default
+        save_rng: false
+  # chunkloss配置
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: lm_head
+    chunk_size: 1024
+  # activation offload 配置
+  enable_activation_offload: false
+  # chunkmbs配置
+  enable_chunk_mbs: false
+
+# 训练配置
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 1.0e-5
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  weight_decay: 0.0
+  train_iters: 1000
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: true
+  save_interval: 100
+  load: ./ckpt/dcp_path/MiniMax-M3.1-Flash-dcp # 转换后的dcp权重路径
+  load_format: dcp  # 可配置hf或dcp，置为auto时会根据文件格式自动判断
+  load_rank0_and_broadcast: false
+  save: ./outputs/minimax_m3_1_flash/checkpoints
+  save_format: dcp  # 可配置hf或dcp，当保存为hf权重时需将no_save_optim和no_save_rng置为true
+  log_interval: 1
+  use_deter_comp: false
+  plugin:
+    - fsdp_training/models/minimax_m3_1_flash
+    - fsdp_training/data/datasets/lf
+
+# 工具配置
+tools:
+  profile:
+    enable: false
+    profile_type: static
+    ranks: [0]
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: false
+      with_cpu: true
+      save_path: ./profiling
+      start_step: 10
+      end_step: 11
+      data_simplification: false
+      aic_metrics_type: PipeUtilization
+  memory_profile:
+      enable: false
+      start_step: 1
+      end_step: 2
+      save_path: ./memory_snapshot
+      dump_ranks: [0]
+      stacks: all
+      max_entries: null
+      mem_info: false

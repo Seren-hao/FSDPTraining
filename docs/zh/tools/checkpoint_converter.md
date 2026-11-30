@@ -47,14 +47,43 @@ python -m fsdp_training.checkpoint.offline_converter dcp_to_hf \
   --to_bf16
 ```
 
+### 量化与反量化
+
+发布的权重为低比特量化格式（例如NVFP4、MXFP8）时，先离线反量化为高精度HF权重，再执行 `hf_to_dcp`；
+训练后执行 `dcp_to_hf` 得到高精度HF权重，需要时再离线量化回原始格式：
+
+```bash
+python -m fsdp_training.checkpoint.offline_converter dequantize \
+  --model_id minimax_m3_1_flash \
+  --hf_dir /path/to/quantized_hf_model \
+  --save_dir /path/to/bf16_hf_model
+
+python -m fsdp_training.checkpoint.offline_converter quantize \
+  --model_id minimax_m3_1_flash \
+  --hf_dir /path/to/bf16_hf_output \
+  --save_dir /path/to/quantized_hf_output \
+  --origin_hf_dir /path/to/quantized_hf_model
+```
+
+`dequantize` 只反量化主权重，其余文件原样复制，仅删除 `config.json` 中的 `quantization_config`。
+`quantize` 从 `--origin_hf_dir` 读取每个权重的量化格式、推理用的缩放因子和资产。
+输出保持输入分片的文件名，索引按实际写出的权重重新生成。
+
+新模型支持量化时，在其 `WeightTransformPipeline` 中实现 `dequantize` 和 `quantize`：
+`dequantize(key, tensor)` 与 `hf_to_dcp` 相同，可以缓冲同组张量，组齐后返回 `(key, tensor)`，
+未完成时返回 `None`；`quantize(key, tensor)` 与 `dcp_to_hf` 相同，返回一个或多个张量。
+量化/反量化算子、量化键约定、量化布局读取和资产处理等公共实现见
+`fsdp_training/checkpoint/quant_utils.py`。未实现这两个方法的模型执行对应命令时报 `NotImplementedError`。
+
 ### 参数说明
 
 | 参数 | 说明 |
 |------|------|
 | `--model_id` | 权重转换 pipeline ID，例如 `qwen3_5_moe`；内置转换器按约定路径自动加载。 |
-| `--hf_dir` | `hf_to_dcp` 时为 HF 输入目录；`dcp_to_hf` 时为 HF 输出目录。 |
-| `--dcp_dir` | `hf_to_dcp` 时为 DCP 输出目录；`dcp_to_hf` 时为 DCP 输入目录。 |
-| `--origin_hf_dir` | 原始 HF 目录，提供 config、tokenizer 和分片布局，`dcp_to_hf` 必填。 |
+| `--hf_dir` | `hf_to_dcp`、`dequantize`、`quantize` 时为 HF 输入目录；`dcp_to_hf` 时为 HF 输出目录。 |
+| `--dcp_dir` | `hf_to_dcp` 时为 DCP 输出目录；`dcp_to_hf` 时为 DCP 输入目录。这两个命令必填。 |
+| `--save_dir` | `dequantize`、`quantize` 的 HF 输出目录，必填。 |
+| `--origin_hf_dir` | `dcp_to_hf`：原始 HF 目录，提供 config、tokenizer 和分片布局，必填。`quantize`：原始量化 HF 目录，必填。 |
 | `--to_bf16` | 仅 `dcp_to_hf`：导出的浮点权重转为 BF16，包括 `--keep_origin_mtp_weights` 回填的 MTP 权重。 |
 | `--keep_origin_mtp_weights` | 仅 `dcp_to_hf`：DCP 中没有 MTP 专家权重时，从 `--origin_hf_dir` 回填原始 MTP 权重。 |
 | `--num_workers` | 并行处理的分片数，默认 `0`，表示逐个分片串行转换。用法与限制见下文。 |

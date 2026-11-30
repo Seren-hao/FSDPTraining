@@ -13,6 +13,13 @@ from fsdp_training.utils.constants import (
 from fsdp_training.utils.register import ckpt_register
 
 
+def to_full_tensor(tensor: torch.Tensor) -> torch.Tensor:
+    """Return a plain CPU tensor, gathering the shards first when given a DTensor."""
+    from torch.distributed.tensor import DTensor
+
+    return tensor.full_tensor().cpu() if isinstance(tensor, DTensor) else tensor
+
+
 def permute_moe_expert(
     key: str,
     tensor: torch.Tensor,
@@ -165,6 +172,13 @@ def build_weight_transform(model_id: str, hf_dir: str) -> Optional["WeightTransf
 
 class WeightTransformPipeline(ABC):
     """Base pipeline for weight format conversion.
+
+    ``hf_to_dcp`` / ``dcp_to_hf`` convert between the HF layout and the training
+    (DCP) layout. ``dequantize`` / ``quantize`` convert between a quantized HF
+    checkpoint and a high-precision HF checkpoint; they run offline, before
+    ``hf_to_dcp`` and after ``dcp_to_hf``, so the training conversion only sees
+    high-precision tensors. A model that ships quantized checkpoints overrides
+    them with the helpers in ``fsdp_training.checkpoint.quant_utils``.
     """
 
     def __init__(self, **kwargs) -> None:
@@ -202,3 +216,37 @@ class WeightTransformPipeline(ABC):
         ``up_proj`` and/or ``down_proj`` HF expert weights.
         """
         pass
+
+    def dequantize(
+        self,
+        key: str,
+        tensor: torch.Tensor,
+        **kwargs,
+    ) -> Optional[Tuple[str, torch.Tensor]]:
+        """Convert one tensor of a quantized HF checkpoint into a high-precision HF tensor.
+
+        Returns ``None`` when the input tensor has been consumed or buffered but
+        does not produce an immediate output. For example, a quantized weight
+        waits for its scales, the scales are consumed by dequantization, and an
+        inference-only tensor is dropped. A tensor that is not quantized is
+        returned unchanged.
+
+        Buffers must be stored in attributes whose names start with
+        ``_buffered`` so the offline converter can detect incomplete groups.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support dequantization.")
+
+    def quantize(
+        self,
+        key: str,
+        tensor: torch.Tensor,
+        **kwargs,
+    ) -> Dict[str, torch.Tensor]:
+        """Convert one high-precision HF tensor into one or more quantized HF tensors.
+
+        Multiple tensors are returned when a weight is stored as low-bit values
+        plus scales. For example, an NVFP4 weight becomes ``weight_packed``,
+        ``weight_scale`` and ``weight_global_scale``. A tensor that stays in
+        high precision is returned as ``{key: tensor}``.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support quantization.")
