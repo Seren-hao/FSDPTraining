@@ -89,4 +89,5 @@ class Register:
 
 model_register = Register()
 data_register = Register()
+collator_register = Register()
 ckpt_register = Register()

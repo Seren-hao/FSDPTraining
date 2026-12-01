@@ -5,10 +5,11 @@ import math
 import torch
 import torch.nn.functional as F
 
-from fsdp_training.data.datasets.lf.data_collator import _register_data_collator
+from fsdp_training.utils.register import  collator_register
 from fsdp_training.distributed.parallel_state import get_parallel_state, is_parallel_state_initialized
 
 
+@collator_register.register("deepseek_v41")
 class DataCollatorForDeepSeekV41:
     """Render and collate DeepSeek-V4.1 records with Turbo's processor."""
 
@@ -102,9 +103,3 @@ class DataCollatorForDeepSeekV41:
             padding_positions = (batch["input_ids"] == self.pad_token_id) & (batch["attention_mask"] == 0)
             batch["labels"][padding_positions] = self.pad_token_id
         return batch
-
-
-_register_data_collator(
-    "deepseek_v41",
-    DataCollatorForDeepSeekV41,
-)

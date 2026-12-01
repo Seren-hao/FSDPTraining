@@ -15,4 +15,4 @@
 """
 import register modules to trigger the register decorators
 """
-from .registery import collator_register, plugin_register, template_register
+from .registery import plugin_register, template_register

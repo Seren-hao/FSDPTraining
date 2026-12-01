@@ -30,6 +30,7 @@ description: "FSDPTraining 开发守则（7 类 13 条，R1–R13）。在编写
 2. **补上下文**：
    - 模型适配 → `fsdp_training/models/modelhub.py`、`fsdp_training/models/base_model.py`
    - 数据接入 → `fsdp_training/data/__init__.py`、`fsdp_training/data/dataloader/dataloader.py`
+   - collator 扩展 → `fsdp_training/data/dataloader/data_collator.py`、对应数据集插件及包 `__init__.py`
    - 注册扩展 → `fsdp_training/utils/register.py`
    - 配置项 → `fsdp_training/params/*_args.py`
 3. **逐条核对** R1–R13，只判定**本次改动**，存量问题记录但不扩大整改范围。
@@ -149,22 +150,26 @@ from fsdp_turbo.memory.recompute.recompute import recompute_modules
 | `model_register` | `utils/register.py` | 模型类 | `model.model_id` | `ModelHub.build` |
 | `data_register` | `utils/register.py` | `Dataset` 类或返回 `Dataset` 的工厂函数 | `data.dataset_param.dataset_type` | `build_mm_dataset` |
 | `ckpt_register` | `utils/register.py` | `WeightTransformPipeline` 子类 | `--model_id` / `model.model_id` | `build_weight_transform`、`offline_converter` |
-| `collator_register` | `data/datasets/lf/registery/__init__.py` | collator 类 | `collate_param.collator_id` | `resolve_data_collator` |
-| `template_register` | 同上 | `Template` 实例（注册期构造，只读） | `basic_parameters.template` | `get_template_and_fix_tokenizer` |
+| `collator_register` | `utils/register.py` | collator 类 | `data.dataloader_param.collate_param.collator_id` | `data/dataloader/data_collator.py::resolve_data_collator` |
+| `template_register` | `data/datasets/lf/registery/__init__.py` | `Template` 实例（注册期构造，只读） | `basic_parameters.template` | `get_template_and_fix_tokenizer` |
 | `plugin_register` | 同上 | `BasePlugin` 子类 | 模板的 `mm_plugin` | `get_mm_plugin` |
 
 约定：
 
-- 全局三类放 `utils/register.py`，只在 LF 数据任务内用的三类放 `lf/registery/`，复用同一个 `Register` 类，不复制实现；任务不使用 LF 数据集时，不受 LF 三类注册器约束。
-- 新模型、新数据集任务、权重转换逻辑必须通过对应注册器管理，不得新增模块级 `DICT = {}` + 模块底部注册的旧写法。
+- 全局四类（`model_register`、`data_register`、`collator_register`、`ckpt_register`）放 `utils/register.py`；只在 LF 数据任务内用的两类（`template_register`、`plugin_register`）放 `lf/registery/`，复用同一个 `Register` 类，不复制实现；非 LF 数据任务仍使用公共 `collator_register`，不依赖 LF 两类注册器。
+- 新模型、新数据集任务、collator 和权重转换逻辑必须通过对应注册器管理，不得新增模块级 `DICT = {}` + 模块底部注册的旧写法。
+- collator 实现由 `training.plugin` 对应插件导入，触发 `@collator_register.register(...)`；公共解析入口为 `data/dataloader/data_collator.py::resolve_data_collator`，只查询公共注册器，不通过导入 LF 数据集隐式触发注册。
+- 迁移注册器或解析入口时，同步检查实现模块、包 `__init__.py` 的导入 / 重导出和所有调用方，确保注册与解析使用同一个注册器实例。
 
 **判定**
 
 ```bash
 # 新增扩展是否用了注册器
-git diff <base>...HEAD -- '*.py' | grep -nE '^\+.*@(model|data|ckpt)_register\.register'
+git diff <base>...HEAD -- '*.py' | grep -nE '^\+.*@(model|data|collator|ckpt|template|plugin)_register\.register'
 # 是否引入了字典式注册
 git diff <base>...HEAD -- '*.py' | grep -nE '^\+[A-Z_]+[[:space:]]*=[[:space:]]*\{\}'
+# collator 迁移时检查所有导入 / 重导出及公共解析入口
+git grep -nE 'collator_register|resolve_data_collator' -- fsdp_training
 ```
 
 ### 三、模型适配
@@ -436,7 +441,7 @@ git diff --name-only <base>...HEAD | grep -E '^docs/|^README'
 - [ ] R1 框架目录无模型名判断、无模型专属分支
 - [ ] R2 模型/数据集目录无反向依赖、无跨模型导入
 - [ ] R3 `fsdp_turbo` 导入在函数内且有 `require_fsdp_turbo` 守卫
-- [ ] R4 新扩展经注册器管理，无字典式注册
+- [ ] R4 新扩展经注册器管理，无字典式注册；collator 使用公共注册器与解析入口，迁移时已同步包导入 / 重导出
 - [ ] R5 模型目录结构符合约定，`model_id` 与目录名对应
 - [ ] R6 自定义模型提供 `from_pretrained` / `_from_config`，`_from_config` 不读权重
 - [ ] R7 dataset 工厂签名与三个 param 段正确

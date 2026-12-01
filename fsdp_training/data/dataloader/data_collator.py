@@ -1,6 +1,6 @@
 import logging
 
-from .registery import collator_register as DATA_COLLATOR
+from fsdp_training.utils.register import collator_register as DATA_COLLATOR
 
 logger = logging.getLogger(__name__)
 

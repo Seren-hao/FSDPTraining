@@ -24,7 +24,7 @@ from fsdp_training.data.datasets.lf.func_utils.convert import load_tokenizer, up
 from fsdp_training.data.datasets.lf.func_utils.model_args import ProcessorArguments
 from fsdp_training.data.datasets.lf.func_utils.template import get_template_and_fix_tokenizer
 from fsdp_training.distributed.parallel_state import get_parallel_state
-from . import collator_register
+from fsdp_training.utils.register import  collator_register
 
 logger = logging.getLogger(__name__)
 

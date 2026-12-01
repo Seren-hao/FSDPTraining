@@ -29,7 +29,7 @@ from fsdp_training.data.dataloader.sampler import (
     ContiguousBatchSampler,
     SeedRandomBatchSampler,
 )
-from fsdp_training.data.datasets.lf.data_collator import resolve_data_collator
+from fsdp_training.data.dataloader.data_collator import resolve_data_collator
 from fsdp_training.utils.constants import GLOBAL_STEP_TOKEN_NUM, AVG_PER_STEP_TOKEN_NUM
 from fsdp_training.utils.device import get_device_type, get_torch_device, create_stream, get_current_stream, switch_to_specified_stream
 from fsdp_training.data.data_utils.utils import build_iterations

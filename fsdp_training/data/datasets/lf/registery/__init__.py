@@ -17,6 +17,5 @@ register module for collators, plugins and templates
 """
 from fsdp_training.utils.register import Register
 
-collator_register = Register()
 plugin_register = Register()
 template_register = Register()
