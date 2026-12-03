@@ -1,0 +1,103 @@
+parallel:
+  fully_shard_parallel_size: 8
+  expert_parallel_size: 8
+  expert_fully_shard_parallel_size: 1
+  fsdp_plan:
+    apply_modules:
+      - vision_tower.encoder.blocks.{*}
+      - mm_projector
+      - language_model.model.embed_tokens
+      - language_model.model.layers.{*}
+      - language_model.lm_head
+    hook_modules:
+      - language_model.model.layers.{*}
+    param_dtype: bf16
+    reduce_dtype: fp32
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ep_plan:
+    apply_modules:
+      - language_model.model.layers.{*}.block_sparse_moe.experts
+    dispatcher: custom_ep_forward_fused
+
+model:
+  model_id: kimi_k31_pro
+  model_name_or_path: &model_path ./resources/Kimi-K3.1-Pro
+  dtype: bf16
+  trust_remote_code: false
+  attn_implementation: flash_attention_2
+  use_grouped_expert_matmul: true
+  # The first attention operation has no preceding residual to project.
+  freeze:
+    - language_model.model.layers.0.self_attention_res_proj
+
+data:
+  dataset_param:
+    dataset_type: lf
+    attr:
+      formatting: sharegpt
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+      images: images
+    preprocess_parameters:
+      model_name_or_path: *model_path
+      trust_remote_code: true # Load the tokenizer from the verified model resources.
+    basic_parameters:
+      dataset: ./data/kimi_k31_pro.jsonl
+      cutoff_len: 2048
+      packing: false # Enable offline packing for CP1/TP1 and micro-batch size one.
+      stage: pretrain
+      template: kimi_k3
+      dataset_dir: ./data
+      cache_dir: ./cache/kimi_k31_pro
+  dataloader_param:
+    dataloader_mode: sampler
+    sampler_type: BaseRandomBatchSampler
+    shuffle: false
+    drop_last: true
+    pin_memory: true
+    num_workers: 0
+    collate_param:
+      collator_id: qwen3vl
+      ignore_pad_token_for_loss: true
+
+features:
+  loss_cfg:
+    loss_type: raw
+
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 1.0e-05
+  lr_min: 1.0e-05
+  weight_decay: 0.1
+  adam_beta2: 0.95
+  optimizer: adamw
+  adam_fused: false
+  clip_grad: 1.0
+  train_iters: 100
+  log_interval: 1
+  init_model_with_meta_device: true
+  save: ./outputs/kimi_k31_pro
+  save_format: dcp
+  save_interval: 100
+  no_load_optim: true
+  no_load_rng: true
+  no_save_optim: true
+  no_save_rng: true
+  load_format: dcp
+  load_strict: true
+  allow_hf32: false
+  plugin:
+    - fsdp_training/models/kimi_k31_pro
+    - fsdp_training/data/datasets/lf
+  lora:
+    enable: true
+    rank: 8
+    alpha: 16
+    target_modules: all-linear
+    lora_save_only: false
