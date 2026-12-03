@@ -63,6 +63,10 @@ class EPPlanConfig(BaseArguments):
     enable_efsdp_prefetch: bool = True
     use_fused_ops: bool = True
     use_swiglu: bool = True
+    reuse_dispatch_splits: bool = field(
+        default=False,
+        metadata={"help": "Reuse forward routing metadata during Turbo MoE checkpoint replay."},
+    )
 
     # Fixed chunk count takes precedence over token-based chunk size. Zero
     # disables that mode; with both zero, execute one chunk.

@@ -64,7 +64,7 @@ features:
 | `swap_plan.cpu_arena_slab_size_mb` | float / null | `2048.0` | host slab arena 的 slab 大小，单位 MiB。设为 `null` 时逐张量精确分配，释放后立即归还，不做 slab 池化。 |
 | `swap_plan.cpu_arena_pool_policy` | str | `"standard"` | host slab 池策略：`all` 保留所有空 slab；`standard` 保留标准 slab、释放空的超大 slab；`none` 在 slab 变空后立即释放。仅配置 slab 大小时生效。 |
 | `swap_plan.pin_memory` | bool | `true` | host arena 是否使用锁页内存。设为 `false` 可降低锁页内存压力，但非锁页拷贝会退化为同步执行。 |
-| `swap_plan.eviction_policy` | str | `"fifo"` | `fifo` 驱逐最早放入者；`belady` 根据已学习的访问顺序驱逐最远未来才使用者。`keep_rate: 0` 时两者等价，`belady` 主要在 `keep_rate > 0` 时生效。 |
+| `swap_plan.eviction_policy` | str | `"fifo"` | `fifo`驱逐最早放入者；`belady`按已学习的访问顺序驱逐最远未来使用者；`size_order`优先驱逐最大的实际payload，同大小按FIFO。`keep_rate: 0`时立即驱逐；保留多个候选时策略差异才生效。 |
 
 容量和驻留策略需要结合租户目标调整：
 

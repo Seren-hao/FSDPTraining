@@ -6,6 +6,7 @@ import pytest
 import torch
 import yaml
 from fsdp_turbo.models.deepseek.deepseek_v41 import adapter as turbo_adapter
+from fsdp_turbo.models.deepseek.deepseek_v41.engram.host_offload_engram import HostOffloadEngram
 from fsdp_turbo.models.deepseek.deepseek_v41.model_args import ModelArgs
 
 from fsdp_training.config.config_manager import ConfigManager
@@ -19,7 +20,7 @@ from fsdp_training.params.model_args import ModelArguments
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = [
     ("tests/st/run_configs/finetune_deepseek_v41/deepseek_v41_config.yaml", 8, "eager"),
-    ("tests/poc/deepseek_v41/config_16p_A5.yaml", 16, "ascendc"),
+    ("tests/poc/deepseek_v41/config_4k_16p_A5_fp8.yaml", 16, "ascendc"),
 ]
 OP_NAMES = (
     "sparse_flash_mla", "compressor", "hf32_linear", "einsum", "vision_flash_attention",
@@ -37,8 +38,9 @@ def isolated_model_fields(monkeypatch):
 def model_builder(monkeypatch):
     # Exercise Turbo's real public signature and validation without allocating a model.
     def build_backbone(model_args, **kwargs):
-        model = torch.nn.Module()
-        model.model_args = model_args
+        backbone = torch.nn.Module()
+        backbone.embed = HostOffloadEngram(2048, 128, layer_id=0)
+        model = turbo_adapter.DeepseekV41ForCausalLMAdapter(backbone, model_args)
         model.set_context_parallel_group = Mock()
         return model
 
@@ -77,11 +79,11 @@ def test_yaml_model_backends_reach_turbo_builder(monkeypatch, model_builder, con
         "sparse_flash_mla": override or backend,
         "compressor": backend,
         "hf32_linear": "ascendc",
-        "einsum": "eager",
+        "einsum": "deepgemm" if world_size == 16 else "eager",
         "vision_flash_attention": backend,
         "rope": "ascendc",
         "inplace_rope": "triton" if backend == "ascendc" else "eager",
-        "partial_rope": "triton" if backend == "ascendc" else "eager",
+        "partial_rope": backend,
         "mhc_pre_sinkhorn_premix": backend,
         "mhc_post": backend,
     }
@@ -100,6 +102,7 @@ def test_yaml_model_backends_reach_turbo_builder(monkeypatch, model_builder, con
     assert model.model_args.ops == expected
     assert model_builder.call_count == 1
     assert args.model.to_dict() == original_model_config
+    assert model._gradient_offload_tables == (model.model.embed,)
 
 
 @pytest.mark.parametrize("materialize", [False, True])

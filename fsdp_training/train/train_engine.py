@@ -66,6 +66,9 @@ class TrainEngine:
         # Optional per-step boundary hook registered by the feature layer
         # (e.g. the swap cache iteration boundary); None when nothing registers.
         self.on_step_end = on_step_end
+        # Optional model hook called after each microbatch backward. Host Engram
+        # moves sparse gradients to CPU before the next accumulation microbatch.
+        self._offload_gradients = getattr(model, "offload_gradients", None)
 
         # Training state tracking
         self.iteration, self.consumed_train_samples = 0, 0
@@ -238,6 +241,8 @@ class TrainEngine:
             # Backward
             TrainingContext().set_training_stage(TrainingStage.BACKWARD)
             loss.backward()
+            if self._offload_gradients is not None:
+                self._offload_gradients()
             # Start H2D for the next batch after backward so the device memory is
             # allocated only after the current activations are free.
             if hasattr(train_dataloader_iter, 'trigger_h2d') and callable(getattr(train_dataloader_iter, 'trigger_h2d')):

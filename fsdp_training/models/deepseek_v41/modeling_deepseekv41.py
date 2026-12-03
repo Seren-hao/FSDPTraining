@@ -98,6 +98,9 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             model_args = build_deepseek_v41_model_args(config_path=config_path)
         else:
             model_args = build_deepseek_v41_model_args(model_name_or_path=model_config_source or tokenizer_path)
+        model_args = replace(
+            model_args, enable_shared_expert_overlap=getattr(config, "enable_shared_expert_overlap", False)
+        )
         enable_engram = getattr(config, "enable_engram", True)
         if prepare_deepseek_v41_tokenizer(tokenizer, model_args) or not enable_engram:
             # Synthetic validation vocab added reserved tokens, or Engram is

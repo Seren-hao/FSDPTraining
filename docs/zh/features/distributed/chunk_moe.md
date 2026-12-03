@@ -27,10 +27,10 @@
 
 ## 配置方法
 
-在`distributed.ep_plan`段将`dispatcher`设为`chunkmoe`，并通过chunk参数控制切分粒度：
+在`parallel.ep_plan`段将`dispatcher`设为`chunkmoe`，并通过chunk参数控制切分粒度：
 
 ```yaml
-distributed:
+parallel:
   expert_parallel_size: 8
   ep_plan:
     apply_modules:
@@ -45,6 +45,7 @@ distributed:
 | `ep_plan.moe_num_chunks` | `0` | 固定chunk份数，`0`表示不启用该方式 |
 | `ep_plan.moe_chunk_size` | `0` | 每个chunk的token数，`0`表示不启用该方式 |
 | `ep_plan.chunk_moe_recompute` | `false` | 是否重计算专家计算 |
+| `ep_plan.reuse_dispatch_splits` | `false` | 整层FFN重计算时复用本次前向的路由元数据，跳过重放中的计数、AllGather与阻塞主机拷贝 |
 | `ep_plan.use_fused_ops` | `true` | 是否使用融合permute/unpermute/GEMM/SwiGLU |
 
 ### chunk数与chunk大小
@@ -70,6 +71,12 @@ distributed:
 ## 重计算
 
 `chunk_moe_recompute`的目标是减少专家计算激活峰值。开启后，各pair内专家计算的中间结果在重计算完成后直接计算梯度，从而降低激活峰值。开启重计算时需要注意，layer的其部分(Attention、shared experts、 gate)如有需要，需自行配置重计算。
+
+使用完整FFN重计算时，可保留`chunk_moe_recompute: false`，设置`reuse_dispatch_splits: true`。
+Training仅传递复用开关，缓存容量沿用Turbo默认上限8，防止未重放的条目持续累积。ChunkMoE按模块缓存全部chunk的host splits与device侧专家计数。
+每个正常前向重新统计路由，反向重放按LIFO消费对应条目；所有EP rank须使用相同的检查点顺序。
+同一专家模块的多个未完成前向须按逆序反向，不能任意交错计算图；缓存缺失时回退原统计路径。
+仅使用内部chunk重计算时，元数据已位于checkpoint外，无需额外嵌套完整FFN重计算。
 
 ## 与其它特性的关系
 

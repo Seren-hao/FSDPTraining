@@ -59,9 +59,9 @@ class SwapPlanConfig(BaseArguments):
         default=True,
         metadata={"help": "Whether arena slabs use pinned (page-locked) memory. False is the escape hatch when host pinned memory is exhausted; non-pinned copies then execute synchronously (torch behavior)."},
     )
-    eviction_policy: Literal["fifo", "belady"] = field(
+    eviction_policy: Literal["fifo", "belady", "size_order"] = field(
         default="fifo",
-        metadata={"help": "Swap cache eviction policy: 'fifo' or 'belady'. With keep_rate=0 (default) every put evicts everything and the two policies are equivalent; belady matters when keep_rate > 0 (evict the farthest-future use)."},
+        metadata={"help": "Swap cache eviction policy: 'fifo', 'belady' (farthest-future use), or 'size_order' (largest payload first, FIFO for ties). With keep_rate=0 every put evicts immediately; policies differ when retention leaves multiple candidates."},
     )
 
     @model_validator(mode='after')
