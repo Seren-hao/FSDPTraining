@@ -37,6 +37,22 @@ class ParallelApplier:
         )
         return model
 
+    def apply_vp_modules(self, model):
+        patterns = self.config.vocab_parallel_embeddings
+        if not patterns:
+            return model
+        from fsdp_turbo.distributed.vocab_parallel.vocab_parallel import get_vp_modules, vocab_parallelize_modules
+        from fsdp_turbo.fsdp_turbo_config import VPPlanConfig
+
+        mesh = self.parallel_state.get_hsdp_device_mesh()
+        if mesh.ndim != 1 or mesh.size() != torch.distributed.get_world_size() or mesh.size() < 2:
+            raise ValueError("Vocabulary-parallel embeddings require a single full-world FSDP mesh with >=2 ranks.")
+        plan = VPPlanConfig(apply_modules=patterns)
+        vocab_parallelize_modules(model, mesh, plan)
+        for embedding in get_vp_modules(model, plan):
+            embedding._vp_gradient_divide_factor = float(mesh.size())
+        return model
+
     def apply_fsdp_modules(self, model, training_config):
         model = fully_shard_parallel_modules(model, self.parallel_state.get_hsdp_device_mesh(), self.config.fsdp_plan,
                                              training_config)
@@ -100,6 +116,7 @@ class ParallelApplier:
 
         model = self.apply_tp_modules(model=model)
         model = self.apply_ep_modules(model=model)
+        model = self.apply_vp_modules(model)
         model = self.prepare_host_engram_tables(model=model)
         model = self.apply_fsdp_modules(model=model, training_config=self.training_config)
         model = self.set_modules_to_prefetch(model=model)

@@ -119,6 +119,7 @@ class ParallelArguments(BaseArguments):
         metadata={"help": "Fully Sharded Data Parallel size. (Sharding parameters)"}
     )
 
+    vocab_parallel_embeddings: List[str] = field(default_factory=list)
     fsdp_plan: FSDPPlanConfig = field(default_factory=FSDPPlanConfig)
 
     tensor_parallel_size: int = field(

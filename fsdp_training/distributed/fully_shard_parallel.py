@@ -107,6 +107,10 @@ def fully_shard_parallel_modules(model: torch.nn.Module, fsdp_mesh: DeviceMesh, 
 
     # Get modules and parameters that should be ignored for FSDP
     ignored_modules, ignored_params = get_ignored_modules(model, fsdp_plan)
+    for name, module in model.named_modules():
+        if hasattr(module, "_vp_vocab_start_index"):
+            ignored_modules.add(name)
+            ignored_params.add(module.weight)
     # Get modules that should have FSDP applied
     fsdp_modules = get_fsdp_modules(model, fsdp_plan, ignored_modules)
     # Get modules that FSDP hook add (only needed for 2.7.1/2.9.0 patched fully_shard)
