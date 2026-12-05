@@ -1,6 +1,5 @@
 # pylint: skip-file
 import logging
-import gc
 from datetime import datetime
 
 import torch
@@ -8,20 +7,17 @@ import torch
 from fsdp_training.utils.dtype import get_dtype
 from fsdp_training.distributed.fully_shard_parallel import pregather_fsdp_params
 from fsdp_training.distributed.parallel_state import get_parallel_state
-from fsdp_training.utils.utils import move_to_device, get_time, configure_hsdp_gradient_sync, tensor_to_dtensor, \
-    report_memory
+from fsdp_training.utils.utils import move_to_device, get_time, configure_hsdp_gradient_sync, tensor_to_dtensor
 from fsdp_training.data.data_utils.utils import build_iterations
 from fsdp_training.optimizer.clip_grad_norm import clip_grad_norm
-from fsdp_training.tools.profiler import profiler
-from fsdp_training.tools.memory_profiler import memory_profiler
 from fsdp_training.utils.token_counter import TokenCounter
 from fsdp_training.log.metrics import metrics
 from fsdp_training.loss.loss_func import build_loss_func
 from fsdp_training.params.argument import Arguments
 from fsdp_training.utils.lora_utils import load_state_dict
 from fsdp_training.data.dataloader.dataloader import Preloader
-from fsdp_training.utils.constants import MEMORY_REPORT_ITERATION
 from fsdp_training.train.training_context import TrainingStage, TrainingContext
+from fsdp_training.callbacks.trainer_callback import CallbackHandler, TrainerState
 from fsdp_training.utils.aux_loss import (
     average_global_aux_loss_for_logging,
     reset_global_aux_loss_tracker,
@@ -48,6 +44,7 @@ class TrainEngine:
         lora_weight_manager=None,
         val_dataloader=None,
         on_step_end=None,
+        callback_handler=None,
         **kwargs,
     ):
         self.args = args
@@ -96,6 +93,13 @@ class TrainEngine:
                 logger.info,
                 f"Reloaded {len(lora_state_dict)} LoRA parameters from {args.training.lora.pretrained_lora_path}",
             )
+
+        self.state = TrainerState(global_step=self.iteration)
+        if callback_handler is not None and not isinstance(
+            callback_handler, CallbackHandler
+        ):
+            raise TypeError("callback_handler must be a CallbackHandler instance")
+        self.callback_handler = callback_handler or CallbackHandler()
 
     def average_losses_across_data_parallel_group(self, losses):
         """Reduce a tensor of losses across all GPUs."""
@@ -344,15 +348,12 @@ class TrainEngine:
         # Prime torch_npu's CPU affinity binding before any pinned allocation
         # (swap arena slabs are first-touched in the first forward).
         prime_cpu_affinity_binding()
-        if args.training.manual_gc_interval > 0:
-            gc.disable()
-            gc.collect()
+        self.callback_handler.on_train_begin(args, self.state)
 
         # --- Train Loop ---
         curr_step_lr = self.lr_scheduler.get_last_lr()[0]
         while self.iteration < args.training.train_iters:
-            # Record memory usage if enabled
-            memory_profiler.step()
+            self.callback_handler.on_step_begin(args, self.state)
             start_time = get_time(barrier=True)
 
             if self.args.parallel.fsdp_plan.pregather:
@@ -363,8 +364,7 @@ class TrainEngine:
             # Clip gradients when clip_grad>0 and get total grad_norm. Per-layer
             # gradient norms (not zero-cost, off by default) are computed inside
             # clip_grad_norm BEFORE clipping, so they are the raw, unclipped
-            # values; they are collected only on log steps (same condition that
-            # triggers training_log, keeping the collective matched on all ranks).
+            # values; they are collected only on log steps.
             per_layer_stats = {}
             collect_per_layer = (
                 args.tools.metrics.grad_norm_per_layer
@@ -376,27 +376,24 @@ class TrainEngine:
                 foreach=args.training.clip_grad_foreach,
                 per_layer_stats=per_layer_stats if collect_per_layer else None,
             )
-
             # Update parameters
             self.optimizer.step()
             self.lr_scheduler.step()
             self.optimizer.zero_grad()
 
-            # Per-step boundary hook: fired exactly once per training step
+            # Feature-internal boundary hook remains in the core flow because
+            # its exact position after zero_grad is a training invariant.
             if self.on_step_end is not None:
                 self.on_step_end()
 
-            # Update training state
+            # Update training state before the public step-end event.
             self.consumed_train_samples += args.training.global_batch_size
             self.iteration += 1
+            self.state.global_step = self.iteration
 
-            # Calculate iteration time
             elapsed_time_per_iteration = get_time(barrier=True) - start_time
+            self.callback_handler.on_step_end(args, self.state)
 
-            # Stop profiling if enabled
-            profiler.step()
-
-            # Logging
             if self.is_log_iteration(self.iteration):
                 self.training_log(
                     self.iteration,
@@ -408,22 +405,17 @@ class TrainEngine:
                     per_layer_stats=per_layer_stats if collect_per_layer else None,
                 )
 
-            # Report memory after optimizer state has been initialized.
-            if self.iteration == MEMORY_REPORT_ITERATION:
-                report_memory('(after {} iterations)'.format(self.iteration))
-
             curr_step_lr = self.lr_scheduler.get_last_lr()[0]
 
-            # Save checkpoint at specified intervals
             if (
                 args.training.save
                 and args.training.save_interval > 0
                 and self.iteration % args.training.save_interval == 0
             ):
-                # With enable_preload, use Preloader‑captured dataloader state at batch consumption, which aligns with training progress.
+                # With preload, the captured state is aligned with consumed data.
                 dataloader_state = getattr(train_dataloader_iter, "last_consumed_state", None)
                 self.save(self.iteration, self.consumed_train_samples, dataloader_state)
-            # Validation at specified intervals
+
             if (
                 args.training.val_interval > 0
                 and self.val_dataloader is not None
@@ -431,14 +423,9 @@ class TrainEngine:
             ):
                 self._run_validation(self.iteration)
 
-            if self.args.training.manual_gc_interval > 0 and self.iteration % self.args.training.manual_gc_interval == 0:
-                gc.collect()
+        self.callback_handler.on_train_end(args, self.state)
 
-        # Stop profiling if enabled
-        profiler.stop()
-        memory_profiler.stop()
-        metrics.close()
-        # Final save after training completes
+        # Final save runs after profiler and metrics cleanup.
         if args.training.save:
             dataloader_state = getattr(train_dataloader_iter, "last_consumed_state", None)
             self.save(self.iteration, self.consumed_train_samples, dataloader_state)

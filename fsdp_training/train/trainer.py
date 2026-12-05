@@ -30,10 +30,15 @@ from fsdp_training.checkpoint.hf_checkpointer import HuggingFaceCheckpointer
 from fsdp_training.checkpoint.dcp_checkpointer import DistributedCheckpointer
 from fsdp_training.utils.register import import_plugin
 from fsdp_training.params.argument import Arguments
-from fsdp_training.tools.memory_profiler import memory_profiler
-from fsdp_training.tools.profiler import profiler
-from fsdp_training.log.metrics import metrics, TensorBoardHandler
 from fsdp_training.train.train_engine import TrainEngine
+from fsdp_training.callbacks.default_callbacks import (
+    GarbageCollectionCallback,
+    MemoryProfilerCallback,
+    MemoryReportCallback,
+    MetricsCallback,
+    ProfilerCallback,
+)
+from fsdp_training.callbacks.trainer_callback import CallbackHandler
 from fsdp_training.utils.lora_utils import (
     add_lora_to_model,
     match_target_modules,
@@ -74,15 +79,18 @@ class Trainer:
         self.model_parallel_applier = ParallelApplier(args.parallel, args.training, feature_config=args.features)
         self.model_features_applier = FeaturesApplier(args.features)
 
-        # Reset memory profiler
-        memory_profiler.reset(args.tools.memory_profile)
-        # Reset profiler for performance analysis
-        profiler.reset(args.tools.profile)
-        # Initialize metrics backends after the distributed environment is ready.
-        metrics.reset()
-        if args.tools.tensorboard.enable:
-            metrics.add_handler(TensorBoardHandler(args.tools.tensorboard, args.tools.metrics))
-        metrics.setup()
+        builtin_callbacks = [
+            ProfilerCallback(),
+            MemoryProfilerCallback(),
+            MetricsCallback(),
+            GarbageCollectionCallback(),
+            MemoryReportCallback(),
+        ]
+        callback_handler = CallbackHandler(builtin_callbacks)
+        # on_init_end marks the end of the initial setup phase, not Trainer.__init__.
+        # Keep profiler and metrics setup here: distributed setup is complete,
+        # and the model, optimizer, and dataloader have yet to be built.
+        callback_handler.on_init_end(args)
 
         self.lora_weight_manager = None
         # Build core training components
@@ -103,7 +111,7 @@ class Trainer:
         if args.features.enable_quantization:
             self.model_features_applier.apply_optimizer_hook(self.model, self.optimizer)
 
-        # Create the training engine
+        # Create the training engine with the fixed set of built-in lifecycle callbacks.
         self.trainer = TrainEngine(
             args,
             self.train_dataloader,
@@ -115,6 +123,7 @@ class Trainer:
             val_dataloader=self.val_dataloader,
             lora_weight_manager=self.lora_weight_manager,
             on_step_end=self.model_features_applier.on_step_end,
+            callback_handler=callback_handler,
         )
 
     def _validate_and_set_train_iters(self, args: Arguments):
