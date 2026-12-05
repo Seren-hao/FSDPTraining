@@ -25,8 +25,7 @@ EOF
 # 将 FSDPTurbo 包复制到本仓库。
 cd "${WORKSPACE}"
 git clone https://gitcode.com/Ascend/FSDPTurbo.git
-# Training still passes engram_gate_impl to the DeepSeek-V4.1 builder.
-git -C FSDPTurbo checkout --detach 19ad5618034cc87974b2fab4d8df62e4508e7a3e
+
 echo "[CI] FSDPTurbo: $(git -C FSDPTurbo log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M')"
 cp -r FSDPTurbo/fsdp_turbo "${WORKSPACE}/CODE/"
 cd "${WORKSPACE}/CODE"

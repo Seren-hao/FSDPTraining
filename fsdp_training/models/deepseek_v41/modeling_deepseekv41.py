@@ -112,6 +112,9 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             for name, value in config.to_dict().items()
             if name.startswith("ops_")
         }
+        # Map legacy Training configs to Turbo's operator selection.
+        if hasattr(config, "engram_gate_impl"):
+            ops.setdefault("engram_gate", config.engram_gate_impl)
         model = build_deepseek_v41_model(
             model_args=model_args,
             tokenizer=tokenizer,
@@ -120,7 +123,6 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             ops=ops,
             use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_tnd_vision_flash_attn=getattr(config, "use_tnd_vision_flash_attn", False),
-            engram_gate_impl=getattr(config, "engram_gate_impl", "eager"),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
         )
 
