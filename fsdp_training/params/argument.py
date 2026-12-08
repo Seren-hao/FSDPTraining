@@ -12,7 +12,7 @@ from fsdp_training.params.data_args import DataArguments
 from fsdp_training.params.model_args import ModelArguments
 from fsdp_training.params.feature_args import FeatureArguments
 from fsdp_training.params.training_args import TrainingArguments
-from fsdp_training.params.parallel_args import ParallelArguments
+from fsdp_training.params.parallel_args import ParallelArguments, validate_host_vocab_load_broadcast
 from fsdp_training.params.tools_args import ToolsArguments
 from fsdp_training.params.utils import instantiate_dataclass
 from fsdp_training.config.arguments.base_args import BaseArguments
@@ -68,6 +68,11 @@ class Arguments(BaseArguments):
     features: FeatureArguments = field(default_factory=FeatureArguments)
 
     def model_post_init(self, __context):
+        validate_host_vocab_load_broadcast(
+            self.parallel.vp_plan,
+            load_rank0_and_broadcast=self.training.load_rank0_and_broadcast,
+            section="training",
+        )
         _validate_packed_pretrain_micro_batch_size(self.data, self.training)
         self.training.compute_distributed_training(self.parallel)
 

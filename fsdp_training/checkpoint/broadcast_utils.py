@@ -25,7 +25,7 @@ from fsdp_training.checkpoint.hf_utils import (
     post_process_after_load,
     write_full_tensor,
 )
-from fsdp_training.utils.device import empty_cache, get_device_type
+from fsdp_training.utils.device import empty_cache, get_device_type, is_cpu_dtensor
 from fsdp_training.utils.utils import tensor_to_dtensor
 from fsdp_training.log import print_rank
 
@@ -246,8 +246,11 @@ def rank0_load_and_broadcast_hf_weights(
     rank0 = dist.get_rank() == 0
     torch_device = torch.device(get_device_type())
 
-    param_names = {name for name, _ in model.named_parameters()}
-    buffer_names = {name for name, _ in model.named_buffers()}
+    params = dict(model.named_parameters())
+    buffers = dict(model.named_buffers())
+    cpu_mesh_names = {name for name, tensor in (params | buffers).items() if is_cpu_dtensor(tensor)}
+    param_names = set(params)
+    buffer_names = set(buffers)
     lora_base_map = _lora_base_key_map(param_names) if enable_lora else {}
     unexpected_keys: Set[str] = set()
 
@@ -303,10 +306,11 @@ def rank0_load_and_broadcast_hf_weights(
         # Per-tensor broadcast + dispatch.
         for info in param_info_list:
             key = info.name
+            device = torch.device("cpu") if key in cpu_mesh_names else torch_device
             if rank0:
-                tensor = shard_state[info.name].to(torch_device, non_blocking=True)
+                tensor = shard_state[info.name].to(device, non_blocking=True)
             else:
-                tensor = torch.empty(info.shape, dtype=info.dtype, device=torch_device)
+                tensor = torch.empty(info.shape, dtype=info.dtype, device=device)
             dist.broadcast(tensor, src=0)
 
             if key in param_names:

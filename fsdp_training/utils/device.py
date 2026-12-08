@@ -5,6 +5,7 @@ import logging
 from typing import Any, Optional
 
 import torch
+from torch.distributed.tensor import DTensor
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,11 @@ def get_device_type() -> str:
         device = "cpu"
 
     return device
+
+
+def is_cpu_dtensor(tensor: torch.Tensor) -> bool:
+    """Return whether the tensor is distributed on a CPU mesh."""
+    return isinstance(tensor, DTensor) and tensor.device_mesh.device_type == "cpu"
 
 
 def get_torch_device() -> Any:

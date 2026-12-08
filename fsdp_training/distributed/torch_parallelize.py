@@ -40,22 +40,6 @@ class ParallelApplier:
         )
         return model
 
-    def apply_vp_modules(self, model):
-        patterns = self.config.vocab_parallel_embeddings
-        if not patterns:
-            return model
-        from fsdp_turbo.distributed.vocab_parallel.vocab_parallel import get_vp_modules, vocab_parallelize_modules
-        from fsdp_turbo.fsdp_turbo_config import VPPlanConfig
-
-        mesh = self.parallel_state.get_hsdp_device_mesh()
-        if mesh.ndim != 1 or mesh.size() != torch.distributed.get_world_size() or mesh.size() < 2:
-            raise ValueError("Vocabulary-parallel embeddings require a single full-world FSDP mesh with >=2 ranks.")
-        plan = VPPlanConfig(apply_modules=patterns)
-        vocab_parallelize_modules(model, mesh, plan)
-        for embedding in get_vp_modules(model, plan):
-            embedding._vp_gradient_divide_factor = float(mesh.size())
-        return model
-
     def apply_fsdp_modules(self, model, training_config):
         model = fully_shard_parallel_modules(model, self.parallel_state.get_hsdp_device_mesh(), self.config.fsdp_plan,
                                              training_config)
@@ -82,6 +66,40 @@ class ParallelApplier:
             model = expert_fully_shard_modules(model, self.parallel_state.get_ehsdp_device_mesh(), self.config.ep_plan, self.config.fsdp_plan)
             # Remove modules already handled by efsdp from the standard FSDP plan to prevent duplicate fully_shard errors
             self.config.fsdp_plan.apply_modules = [x for x in self.config.fsdp_plan.apply_modules if x not in self.config.ep_plan.apply_efsdp_modules]
+        return model
+
+    def apply_vp_modules(self, model):
+        """Apply the vocabulary parallel plan before ordinary FSDP."""
+        vp_plan = self.config.vp_plan
+        if vp_plan is None:
+            return model
+
+        from fsdp_turbo.distributed.vocab_parallel import (
+            host_vocab_row_grads, vocab_fully_shard_modules, vocab_parallelize_modules,
+        )
+        from fsdp_turbo.fsdp_turbo_config import VPPlanConfig
+        from fsdp_turbo.training.clip_grads import clip_grad_norm
+
+        divisor = float(self.config.world_size)
+        if not vp_plan.host_by_cpu and not hasattr(FSDPModule, "set_gradient_divide_factor"):
+            # The legacy setter scales only reduce-scatter; VDP still averages.
+            divisor /= self.parallel_state.get_vdp_group_size()
+        plan = VPPlanConfig(
+            **vp_plan.model_dump(), gradient_divide_factor=divisor,
+            apply_vfsdp_modules=vp_plan.apply_modules,
+        )
+        vp_mesh = self.parallel_state.get_vp_device_mesh()
+        model = vocab_parallelize_modules(model, vp_mesh, plan)
+        fsdp_plan = self.config.fsdp_plan
+        vocab_fully_shard_modules(model, self.parallel_state.vocab_device_mesh["vdp", "vfsdp"], plan, fsdp_plan)
+        for pattern in plan.apply_modules:
+            if pattern not in fsdp_plan.ignored_modules:
+                fsdp_plan.ignored_modules.append(pattern)
+
+        model._distributed_clip_grad_norm = clip_grad_norm
+        if plan.host_by_cpu:
+            model._get_sparse_row_grads = host_vocab_row_grads
+
         return model
 
     def prepare_host_engram_tables(self, model):
@@ -113,14 +131,14 @@ class ParallelApplier:
     def __call__(self, model):
         # Apply configuration-based parallel strategies
         # Feature wrappers are already installed; bind CP before parallel wrapping.
-        # Order matters: CP -> TP -> EP -> FSDP -> Prefetch
+        # Order matters: CP -> TP -> EP -> VP -> FSDP -> Prefetch
 
         model = self.apply_cp_modules(model=model)
 
         model = self.apply_tp_modules(model=model)
         model = self.apply_ep_modules(model=model)
-        model = self.apply_vp_modules(model)
         model = self.prepare_host_engram_tables(model=model)
+        model = self.apply_vp_modules(model=model)
         model = self.apply_fsdp_modules(model=model, training_config=self.training_config)
         model = self.set_modules_to_prefetch(model=model)
         return model

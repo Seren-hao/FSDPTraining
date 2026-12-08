@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fsdp_training.config.arguments.base_args import BaseArguments
 from fsdp_training.params.feature_args import FeatureArguments
 from fsdp_training.params.model_args import ModelArguments
-from fsdp_training.params.parallel_args import ParallelArguments
+from fsdp_training.params.parallel_args import ParallelArguments, validate_host_vocab_load_broadcast
 from fsdp_training.params.training_args import TrainingArguments
 
 
@@ -67,5 +67,10 @@ class InferenceArguments(BaseArguments):
     inference: InferenceRuntimeArguments = field(default_factory=InferenceRuntimeArguments)
 
     def model_post_init(self, __context):
+        validate_host_vocab_load_broadcast(
+            self.parallel.vp_plan,
+            load_rank0_and_broadcast=self.inference.load_rank0_and_broadcast,
+            section="inference",
+        )
         self.inference.apply_to_training(self.training)
         self.training.compute_distributed_training(self.parallel)

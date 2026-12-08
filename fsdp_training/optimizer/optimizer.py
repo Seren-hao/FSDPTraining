@@ -288,16 +288,14 @@ def build_optimizer(
     lr_scaling_plan: Optional[List] = None,
     mem_fraction_static: float = 0.8,
 ) -> "torch.optim.Optimizer":
-    # Detect the storage capability without importing Turbo for ordinary models.
     tables = [
         module
         for module in model.modules()
         if getattr(module, "uses_host_offload", False)
         and getattr(getattr(module, "weight", None), "requires_grad", False)
     ]
+    # Temporary DeepSeek-V4.1 Host Engram entry: keep its ActiveRowAdam weights out of dense groups.
     if tables:
-        # Host weights must not enter the dense optimizer because their gradients
-        # are accumulated as active rows outside the ordinary parameter.grad path.
         if param_groups is None or lr_scaling_plan:
             decay_param_names = get_parameter_names(model, no_decay_modules, no_decay_params)
             param_groups = get_param_groups(model, weight_decay, lr, lr_scaling_plan, decay_param_names)
@@ -307,7 +305,32 @@ def build_optimizer(
             for group in param_groups
         ]
         param_groups = [group for group in param_groups if group["params"]]
-        lr_scaling_plan = None  # Already applied before excluding the Host tables.
+        lr_scaling_plan = None  # Already applied before excluding the Engram tables.
+
+    get_sparse_row_grads = getattr(model, "_get_sparse_row_grads", None)
+    row_grads = get_sparse_row_grads(model) if get_sparse_row_grads is not None else {}
+    cpu_sparse_params = {p for p in row_grads if p.requires_grad}
+    sparse_optimizer = None
+    # Unified VP optimizer entry: route weights with registered row gradients to VocabSparseAdam.
+    if cpu_sparse_params:
+        if param_groups is None or lr_scaling_plan:
+            decay_param_names = get_parameter_names(model, no_decay_modules, no_decay_params)
+            param_groups = get_param_groups(model, weight_decay, lr, lr_scaling_plan, decay_param_names)
+        sparse_groups, dense_groups = [], []
+        for group in param_groups:
+            sparse_params = [p for p in group["params"] if p in cpu_sparse_params]
+            dense_params = [p for p in group["params"] if p not in cpu_sparse_params]
+            if sparse_params:
+                options = {name: group[name] for name in ("lr", "betas", "eps") if name in group}
+                sparse_groups.append({"params": sparse_params, **options})
+            if dense_params:
+                dense_groups.append({**group, "params": dense_params})
+        if sparse_groups:
+            from fsdp_turbo.optimizer.cpu_sparse_optimizer import VocabSparseAdam
+
+            sparse_optimizer = VocabSparseAdam(sparse_groups, row_grads=row_grads, lr=lr, betas=betas, eps=eps)
+        param_groups = dense_groups
+        lr_scaling_plan = None  # Already applied before excluding the VP tables.
 
     # EP-aware routing: for FSDP2+EP, split params into EP and non-EP groups and build two optimizers.
     ps = get_parallel_state()
@@ -331,8 +354,10 @@ def build_optimizer(
             mem_fraction_static=mem_fraction_static,
         )
         if tables:
-            # Only Host Engram models need the sparse MultiOptimizer wrapper.
             return _wrap_host_engram_optimizer(model, tables, optimizer, lr, betas, eps)
+        if sparse_optimizer is not None:
+            optimizer.optimizers_dict["cpu_sparse"] = sparse_optimizer
+            optimizer.key_names.append("cpu_sparse")
         return optimizer
     # Other cases remain the same
     if lr_scaling_plan:
@@ -387,8 +412,10 @@ def build_optimizer(
         raise ValueError("Only adamw, adamw_swap and muon are supported as optimizers.")
 
     if tables:
-        # Host Engram tables need a separate sparse optimizer.
         return _wrap_host_engram_optimizer(model, tables, optim, lr, betas, eps)
+    if sparse_optimizer is not None:
+        members = {"dense": optim, "cpu_sparse": sparse_optimizer}
+        return MultiOptimizer(model, members, list(members))
     return optim
 
 

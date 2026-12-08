@@ -15,7 +15,7 @@ from fsdp_training.utils.device import (
 from fsdp_training.log import print_rank
 
 from .constants import AVG_PER_STEP_TOKEN_NUM, GLOBAL_STEP_TOKEN_NUM
-from .device import get_device_type, get_torch_device
+from .device import get_device_type, get_torch_device, is_cpu_dtensor
 
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,8 @@ def to_empty_if_needed(
     device = torch.empty((), device=device).device
 
     def _replace_tensor(t):
+        if is_cpu_dtensor(t):
+            return torch.empty_like(t, device="cpu") if t.is_meta else t
         # Case 1: This is a trainable parameter (subclass of torch.Tensor with requires_grad)
         if isinstance(t, torch.nn.Parameter):
             if only_meta and not t.is_meta:

@@ -338,6 +338,7 @@ class DistributedCheckpointer(CheckpointerBase):
             state: state to load, "model" are required,  "optimizer" and "extra_state" are optional
             process_group: process group for loading checkpoint
             storage_reader: storage reader backend for dcp.load. If None, will use FileSystemReader
+            load_rank0_and_broadcast: broadcast tensors from rank 0.
             enable_lora: whether to enable LoRA checkpoint loading logic
         return:
             release (bool): whether the loaded checkpoint is a "release" checkpoint
@@ -394,7 +395,7 @@ class DistributedCheckpointer(CheckpointerBase):
         if storage_reader is None:
             storage_reader = cls._create_storage_reader(checkpoint_dir)
 
-        # Every rank must restore its own Host table shards, even for model-only loads.
+        # DeepSeek-V4.1 Host Engram restores per rank because its checkpoint keys are rank-specific.
         if load_rank0_and_broadcast and not load_state["model"].engram_tables:
             rank0_load_and_broadcast_dcp_weights(
                 load_state=load_state,

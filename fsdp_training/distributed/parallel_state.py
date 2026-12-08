@@ -75,6 +75,7 @@ class ParallelState(metaclass=Singleton):
     expert_parallel_size: int = 1
     expert_fully_shard_parallel_size: int = 1
     expert_data_parallel_size: int = 1
+    vocab_parallel_size: int = 1
 
     device_mesh_map: dict[str, DeviceMesh] = None
     split_comm_groups: bool = False
@@ -148,6 +149,12 @@ class ParallelState(metaclass=Singleton):
             )
             self.ep_fsdp_device_mesh[("edp", "efsdp")]._flatten(mesh_dim_name="ehsdp")
         self.register_funcs(self.ep_fsdp_device_mesh, mesh_dim_names)
+
+        if self.vocab_parallel_size > 1:
+            vp_shape = (torch.distributed.get_world_size() // self.vocab_parallel_size, 1, self.vocab_parallel_size)
+            vp_mesh = init_device_mesh(get_device_type(), vp_shape, mesh_dim_names=("vdp", "vfsdp", "vp"))
+            self.vocab_device_mesh = vp_mesh
+            self.register_funcs(vp_mesh, ("vdp", "vfsdp", "vp"))
 
         if torch.distributed.get_rank() == 0:
             logger.info(f'Parallel state initialized:\n {self.__str__()}')
@@ -271,6 +278,7 @@ def init_parallel_state(
     expert_fully_shard_parallel_size: int = 1,
     expert_data_parallel_size: int = 1,
     split_comm_groups: bool = False,
+    vocab_parallel_size: int = 1,
     **kwargs
 ):
     global _PARALLEL_STATE
@@ -284,6 +292,7 @@ def init_parallel_state(
         expert_parallel_size=expert_parallel_size,
         expert_fully_shard_parallel_size=expert_fully_shard_parallel_size,
         expert_data_parallel_size=expert_data_parallel_size,
+        vocab_parallel_size=vocab_parallel_size,
         split_comm_groups=split_comm_groups,
     )
 

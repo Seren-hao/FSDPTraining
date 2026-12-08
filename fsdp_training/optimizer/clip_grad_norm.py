@@ -43,16 +43,20 @@ def clip_grad_norm(
     if per_layer_stats is not None:
         per_layer_stats.update(compute_per_layer_grad_norm(model))
 
+    # Training uses zero to disable clipping; Turbo uses an infinite limit.
+    turbo_max_norm = float("inf") if max_norm == 0 else max_norm
+
+    # Unified VP clipping entry: use the handler registered by the parallel plan.
+    distributed_clip = getattr(model, "_distributed_clip_grad_norm", None)
+    if distributed_clip is not None:
+        total_norm = distributed_clip(model, max_norm=turbo_max_norm, norm_type=norm_type)
+        return torch.tensor(total_norm, dtype=torch.float32, device=get_device_type())
+
+    # Temporary DeepSeek-V4.1 Host Engram clipping entry: include its buffered sparse rows.
     if any(getattr(module, "uses_host_offload", False) for module in model.modules()):
         from fsdp_turbo.training.clip_grads import clip_grad_norm as turbo_clip_grad_norm
 
-        # Host Engram gradients live outside weight.grad. Turbo includes pending
-        # sparse rows in the global norm and clips them together with dense grads,
-        # inferring dense/expert reduction groups from DTensor placements.
-        # Training uses zero to disable clipping; Turbo requires an infinite limit.
-        total_norm = turbo_clip_grad_norm(
-            model, max_norm=float("inf") if max_norm == 0 else max_norm, norm_type=norm_type,
-        )
+        total_norm = turbo_clip_grad_norm(model, max_norm=turbo_max_norm, norm_type=norm_type)
         return torch.tensor(total_norm, dtype=torch.float32, device=get_device_type())
 
     # EP-aware path (FSDP2 + EP)

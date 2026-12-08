@@ -104,6 +104,32 @@ class EPPlanConfig(BaseArguments):
             raise ValueError("EP balance only supports all2all, allgather dispatchers.")
 
 
+class VPPlanConfig(BaseArguments):
+    """Embedding modules managed by vocabulary parallelism."""
+    apply_modules: List[str] = field(default_factory=list)
+    host_by_cpu: bool = False
+    dedup: bool = True
+    prefetch: bool = False
+    prefetch_split: bool = False
+    async_offload: bool = True
+    device_merge: bool = True
+    device_sort: bool = False
+
+
+def validate_host_vocab_load_broadcast(
+    vp_plan: Optional[VPPlanConfig],
+    *,
+    load_rank0_and_broadcast: bool,
+    section: Literal["training", "inference"],
+) -> None:
+    """Reject rank 0 broadcast loading when host vocabulary parallelism is enabled."""
+    if load_rank0_and_broadcast and vp_plan is not None and getattr(vp_plan, "host_by_cpu", False):
+        raise ValueError(
+            "Host vocabulary parallelism does not support loading with rank-0 broadcast. "
+            f"Set {section}.load_rank0_and_broadcast to false."
+        )
+
+
 class ParallelArguments(BaseArguments):
     split_comm_groups: bool = field(
         default=False,
@@ -147,6 +173,9 @@ class ParallelArguments(BaseArguments):
         metadata={"help": "Expert Data Parallel size for MoE models."}
     )
     ep_plan: EPPlanConfig = field(default_factory=EPPlanConfig)
+
+    vocab_parallel_size: int = 1
+    vp_plan: Optional[VPPlanConfig] = None
 
     def model_post_init(self, __context):
         self.local_rank = envs.get("LOCAL_RANK", required=True)
@@ -209,6 +238,32 @@ class ParallelArguments(BaseArguments):
         cp_size = self.ring_attention_size * self.ulysses_parallel_size * self.kvallgather_parallel_size
         if self.fully_shard_parallel_size < cp_size:
             raise ValueError("fully_shard_parallel_size should be >= ring_attention_size * ulysses_parallel_size * kvallgather_parallel_size.")
+
+        # Treat the legacy embedding list as a device VP plan, defaulting to full-world VP.
+        if self.vp_plan is None and self.vocab_parallel_embeddings:
+            self.vp_plan = VPPlanConfig(apply_modules=self.vocab_parallel_embeddings)
+            if "vocab_parallel_size" not in self.model_fields_set:
+                self.vocab_parallel_size = self.world_size
+
+        if self.vocab_parallel_size < 1 or self.world_size % self.vocab_parallel_size:
+            raise ValueError(
+                f"vocab_parallel_size ({self.vocab_parallel_size}) must be a positive divisor "
+                f"of world_size ({self.world_size})."
+            )
+        vp_targets = self.vp_plan.apply_modules if self.vp_plan else []
+        if self.vocab_parallel_size == 1 or not vp_targets:
+            if self.global_rank == 0 and (self.vocab_parallel_size > 1 or vp_targets):
+                logger.warning(
+                    "Skipping VP: vocab_parallel_size=%d, apply_modules=%s. "
+                    "VP requires a size greater than one and at least one target module.",
+                    self.vocab_parallel_size, vp_targets,
+                )
+            self.vp_plan = None
+        elif self.fully_shard_parallel_size == 1:
+            raise ValueError("VP requires fully_shard_parallel_size > 1.")
+        elif not self.vp_plan.host_by_cpu and (self.vp_plan.prefetch or self.vp_plan.prefetch_split):
+            raise ValueError("VP prefetch and prefetch_split require host_by_cpu.")
+
         if self.fully_shard_parallel_size % cp_size != 0:
             raise ValueError("fully_shard_parallel_size should be divisible by ring_attention_size * ulysses_parallel_size * kvallgather_parallel_size.")
         if self.tensor_parallel_size != 1:

@@ -30,6 +30,7 @@ from fsdp_training.checkpoint.hf_checkpointer import HuggingFaceCheckpointer
 from fsdp_training.checkpoint.dcp_checkpointer import DistributedCheckpointer
 from fsdp_training.utils.register import import_plugin
 from fsdp_training.params.argument import Arguments
+from fsdp_training.params.parallel_args import ParallelArguments
 from fsdp_training.train.train_engine import TrainEngine
 from fsdp_training.callbacks.default_callbacks import (
     GarbageCollectionCallback,
@@ -200,8 +201,12 @@ class Trainer:
 
         # Initialize process group for distributed training
         if not torch.distributed.is_initialized():
+            def _requires_cpu_collectives(parallel: ParallelArguments) -> bool:
+                """Select the CPU backend for offload or a configured host-sharded vocabulary."""
+                return parallel.fsdp_plan.cpu_offload or (parallel.vp_plan is not None and parallel.vp_plan.host_by_cpu)
+
             torch.distributed.init_process_group(
-                backend=get_dist_comm_backend(cpu=args.parallel.fsdp_plan.cpu_offload),
+                backend=get_dist_comm_backend(cpu=_requires_cpu_collectives(args.parallel)),
                 device_id=torch.device(f"{get_device_type()}:{local_rank}"),
                 timeout=timedelta(minutes=args.training.distributed_timeout_minutes),
             )
