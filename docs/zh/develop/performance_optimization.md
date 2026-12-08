@@ -297,7 +297,7 @@ export CPU_AFFINITY_CONF=<mode>,npu<value1>:<value2>-<value3>
 | 上下文并行（Ring） | 超长序列，希望 Attention 计算能覆盖点对点通信 | 序列切分并流水交换 KV | `parallel.ring_attention_size` | 与 kvallgather 互斥；定长切分通常要求序列能被 `2 * N` 整除 |
 | 专家并行（EP/EFSDP） | 专家参数或专家计算过大，EP 之后单卡仍装不下 | 按专家维切分参数、梯度和优化器状态 | `parallel.expert_parallel_size`、`parallel.expert_fully_shard_parallel_size` | 专家总数要能被 EP 整除；会引入 dispatch/combine 通信 |
 | 激活重计算 | 激活显存占比高，能接受反向多算一遍 | 用算力换显存 | `features.recompute`，配合 `features.recompute_plan.apply_modules` | 会增加计算量；建议按层或按模块逐步扩大范围 |
-| 异步激活卸载 | 激活显存主导，Host 内存和 H2D/D2H 带宽充足 | 激活先 D2H，反向前 H2D 预取 | `features.enable_activation_offload`，配合 `activation_offload_plan.impl`（`legacy`/`stash`） | 拷贝掩盖不住时会变慢；`stash` 依赖 `features.swap_plan` 的容量配置 |
+| 激活暂存（Act Stash） | 激活显存主导，Host 内存和 H2D/D2H 带宽充足 | 激活先 D2H，反向前 H2D 预取 | `features.enable_activation_offload`，配合 `activation_offload_plan.impl: stash` | 拷贝掩盖不住时会变慢；依赖 `features.swap_plan` 的容量配置 |
 | 微批次切分 | 单层的激活或临时 workspace 峰值高 | 沿 batch 维切开单模块前向，降低瞬时峰值 | `features.enable_chunk_mbs`，配合 `features.chunkmbs_plan.chunk_mbs` | 与上下文并行不兼容；切分参数要覆盖所有带 batch 维的输入 |
 
 **通信瓶颈优化特性**

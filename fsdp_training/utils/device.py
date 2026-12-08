@@ -115,11 +115,6 @@ def create_stream(device: Optional[torch.device] = None, priority: int = 0) -> A
     return get_torch_device().Stream(device=device, priority=priority)
 
 
-def create_event(enable_timing: bool = False, blocking: bool = False) -> Any:
-    "Create empty event."
-    return get_torch_device().Event(enable_timing=enable_timing, blocking=blocking)
-
-
 def get_current_stream() -> Any:
     return get_torch_device().current_stream()
 

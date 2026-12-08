@@ -16,7 +16,7 @@ Act Stash 是激活卸载的 `saved_tensors_hooks` 实现，对应 `activation_o
 - **自动生命周期**：训练主循环自动在每个 step 结束时清理本步缓存并推进预取图学习。
 - **异常显式暴露**：取回时 handle 缺失会直接报错，便于及时发现缓存生命周期异常。
 
-Act Stash 与 [Async Activation Offload](async_activation_offload.md) 的 legacy 路径二选一。Act Stash 可与 [Op Replay](op_replay.md) 同时使用，Act Stash 与 Op Replay 共享同一份 `swap_plan` 预算。
+Activation offload 统一使用 Act Stash。Act Stash 可与 [Op Replay](op_replay.md) 同时使用，并共享同一份 `swap_plan` 预算。
 
 ## 核心工作机制
 
@@ -56,7 +56,7 @@ Act Stash 依赖 FSDPTurbo。模块 pattern 未匹配到任何模块时会直接
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enable_activation_offload` | bool | `false` | 激活卸载总开关。 |
-| `activation_offload_plan.impl` | str | `"legacy"` | 设为 `stash` 使用 Act Stash；`legacy` 为逐层 `hidden_states` 卸载。 |
+| `activation_offload_plan.impl` | str | `"stash"` | 激活卸载实现，仅支持 `stash`。 |
 | `activation_offload_plan.apply_modules` | List[str] / null | `null` | 应用 Act Stash 的模块 pattern 列表，必须显式配置，且至少匹配一个模块。 |
 | `recompute` | bool | `false` | 是否开启激活重计算。与重计算组合时，Act Stash 主要覆盖 checkpoint 边界输入。 |
 | `recompute_plan.flatten_inputs` | bool | `false` | 是否摊平 checkpoint 的完整 `(args, kwargs)` 输入树，使 kwargs 和容器内张量纳入保存钩子覆盖。仅 non-reentrant checkpoint 生效。 |
@@ -86,10 +86,6 @@ chunk ≈ micro_batch_size × sequence_length × hidden_size × dtype_bytes
 Qwen3.5 可对语言层开启 Act Stash，并与重计算组合：
 
 ```yaml
-model:
-  skip_gdn_recompute: false
-  skip_flash_attn_recompute: false
-
 features:
   recompute: true
   recompute_plan:
@@ -113,7 +109,6 @@ features:
 
 ## 注意事项
 
-- **skip 重计算路径**：Qwen3.5 的 `skip_flash_attn_recompute`、`skip_gdn_recompute` 由 legacy `OffloadManager` 管理。Act Stash 配置中应将二者设为 `false`；相应算子的重算消除可通过 Op Replay 实现。
 - **容量范围**：`capacity_mb` 仅约束 SwapCache 管理的载荷，模型参数、梯度及其他激活需单独评估；硬预算由 `capacity_mb` 决定。
 - **禁止原地改写**：张量进入缓存后、反向取回前不得原地改写，否则可能静默产生错误梯度。确需改写时请先 `clone()`。
 - **host 内存规划**：DDR 占用需单独评估。锁页内存不足时可调整 arena 池策略或使用 `pin_memory: false`，此时拷贝采用同步执行。

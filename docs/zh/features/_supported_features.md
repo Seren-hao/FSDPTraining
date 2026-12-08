@@ -33,13 +33,9 @@
       <td>通过冗余专家与动态路由重排均衡专家负载，支持all2all/allgather dispatcher</td>
     </tr>
     <tr>
-      <td rowspan="5">内存优化特性</td>
+      <td rowspan="4">内存优化特性</td>
       <td><a href="./memory/chunk_mbs.md">微批次切分</a></td>
       <td>沿batch维切分模块forward并拼接输出，降低单模块前向/反向显存峰值</td>
-    </tr>
-    <tr>
-      <td><a href="./memory/async_activation_offload.md">异步激活卸载</a></td>
-      <td>逐层异步卸载hidden_states到CPU锁页内存，支持反向按需取回与预取</td>
     </tr>
     <tr>
       <td><a href="./memory/act_stash.md">激活暂存</a></td>

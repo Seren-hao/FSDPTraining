@@ -16,7 +16,6 @@ from fsdp_training.loss.loss_func import build_loss_func
 from fsdp_training.params.argument import Arguments
 from fsdp_training.utils.lora_utils import load_state_dict
 from fsdp_training.data.dataloader.dataloader import Preloader
-from fsdp_training.train.training_context import TrainingStage, TrainingContext
 from fsdp_training.callbacks.trainer_callback import CallbackHandler, TrainerState
 from fsdp_training.utils.aux_loss import (
     average_global_aux_loss_for_logging,
@@ -210,7 +209,6 @@ class TrainEngine:
                 configure_hsdp_gradient_sync(self.model, is_last_step)
 
             # forward step
-            TrainingContext().set_training_stage(TrainingStage.FORWARD)
             output = self.model(**batch_data, use_cache=False)
             # Vision pixel data is dead after forward (backward only needs the
             # tower's saved activations and its input): release the batch-side
@@ -243,7 +241,6 @@ class TrainEngine:
                     all_mtp_loss[i] += mtp_loss[i] / args.training.gradient_accumulation_steps
 
             # Backward
-            TrainingContext().set_training_stage(TrainingStage.BACKWARD)
             loss.backward()
             if self._offload_gradients is not None:
                 self._offload_gradients()

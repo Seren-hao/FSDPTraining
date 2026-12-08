@@ -116,15 +116,17 @@ _register(
     name="MM_FORCE_EP_BALANCE",
     default=False,
     converter=bool,
-    description="Force expert-parallel load balancing for debugging.",
+    description="Deprecated legacy Training EP debug switch; Turbo EP does not read it.",
+    deprecated=True,
 )
 _register(
     name="MM_EP_BINCOUNT_DISPATCH",
     default=False,
     converter=bool,
     description=(
-        "Use `torch.bincount` for count expert assignment when using expert-parallel training."
+        "Deprecated legacy Training EP dispatch switch; Turbo EP uses EP_BINCOUNT_DISPATCH."
     ),
+    deprecated=True,
 )
 _register(
     name="MM_DETECT_ANOMALY",

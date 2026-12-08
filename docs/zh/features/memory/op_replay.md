@@ -208,13 +208,9 @@ Op Replay 的容量、swap 流、host arena、驱逐和预取均由 Swap Core �
 
 ### 与 Act Stash 组合
 
-以下 Qwen3.5 配置同时使用 Op Replay 和 Act Stash，并关闭依赖 legacy 卸载协议的 skip 开关：
+以下 Qwen3.5 配置同时使用 Op Replay 和 Act Stash：
 
 ```yaml
-model:
-  skip_gdn_recompute: false
-  skip_flash_attn_recompute: false
-
 features:
   recompute: true
   recompute_plan:

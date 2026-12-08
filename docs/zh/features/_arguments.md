@@ -95,7 +95,8 @@ dataset_param下的basic_parameters、preprocess_parameters和attr用于组织�
 | enable_chunk_loss | bool | False | 是否启用分块损失计算，与chunkloss_plan配合使用。 |
 | chunkloss_plan.apply_module | str | lm_head | 应用分块损失计算的输出头模块名。 |
 | chunkloss_plan.chunk_size | Optional[int] | None | 沿序列维使用的分块大小，启用默认实现时None按1024处理。 |
-| enable_activation_offload | bool | False | 激活卸载开关，需同时配置activation_offload_plan.apply_modules。 |
+| enable_activation_offload | bool | False | Act Stash 激活卸载开关，需同时配置activation_offload_plan.apply_modules。 |
+| activation_offload_plan.impl | str | stash | 激活卸载实现，仅支持stash。 |
 | activation_offload_plan.apply_modules | Optional[List[str]] | None | 启用激活卸载时需配置的模块名称或匹配模式列表。 |
 | enable_chunk_mbs | bool | False | 是否对选定模块启用微批次切分。 |
 | chunkmbs_plan.apply_modules | List[str] | None | 应用微批次切分的模块列表，开启时不能为空。 |

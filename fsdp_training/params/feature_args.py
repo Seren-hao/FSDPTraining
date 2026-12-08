@@ -204,13 +204,11 @@ class ActivationOffloadPlanConfig(BaseArguments):
         default=None,
         metadata={"help": "module that applied activation offload"}
     )
-    impl: Literal["legacy", "stash"] = field(
-        default="legacy",
-        metadata={"help": "Activation offload implementation. 'legacy': per-layer hidden_states "
-                          "swap with resize_(0), self-managed stream and prefetch heuristics. "
-                          "'stash': saved_tensors_hooks tenant (act stash) on the shared swap "
-                          "cache; all physical behavior (capacity, async, prefetch, eviction) is "
-                          "governed by swap_plan."}
+    impl: Literal["stash"] = field(
+        default="stash",
+        metadata={"help": "Activation offload implementation. 'stash': saved_tensors_hooks tenant "
+                          "(act stash) on the shared swap cache; all physical behavior (capacity, "
+                          "async, prefetch, eviction) is governed by swap_plan."}
     )
 
 
@@ -276,11 +274,6 @@ class FeatureArguments(BaseArguments):
     )
     chunkmbs_plan: ChunkMbsPlanConfig = field(default_factory=ChunkMbsPlanConfig)
 
-    skip_moe_pad_tokens: bool = field(
-        default=False,
-        metadata={"help": "Whether skip moe pad tokens"}
-    )
-
     vision_pos_embed_chunk: int = field(
         default=0,
         metadata={"help": "Vision pos-embed interpolation chunk size (output positions). "
@@ -298,16 +291,6 @@ class FeatureArguments(BaseArguments):
                           "~7 GiB at 512K tokens). Chunks break at sample boundaries, "
                           "samples are independent -> bitwise-equal results."},
     )
-
-    enable_grad_norm_overlap: bool = field(
-        default=False,
-        metadata={"help": "Whether to overlap per-tensor grad-norm computation with backward "
-                          "(grad norm overlap, FSDP2 only). The manager lifecycle is owned by the "
-                          "feature layer. Unsupported setups fall back to the stock serial path "
-                          "with a one-time warning (silently on non-FSDP paths); torch versions "
-                          "without the patched post_backward keep the feature off."}
-    )
-
 
     # Field normalization for the chunk loss plan. This is the single authority that
     # owns enable/disable and impl-specific normalization for chunkloss_plan:
