@@ -68,11 +68,12 @@ model:
   engram_storage_backend: host_offload
   enable_engram: true
   enable_shared_expert_overlap: true
-  use_fused_lightning_indexer: true
   use_fused_clipped_swiglu: true
   engram_gate_impl: pypto
   use_tnd_vision_flash_attn: true
   ops_sparse_flash_mla: ascendc
+  ops_quant_lightning_indexer_v2: ascendc
+  ops_quant_sparse_lightning_indexer: ascendc
   ops_compressor: ascendc
   ops_hf32_linear: ascendc
   ops_einsum: deepgemm

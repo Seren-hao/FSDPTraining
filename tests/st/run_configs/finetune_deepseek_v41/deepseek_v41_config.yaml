@@ -54,10 +54,11 @@ model:
   dtype: null
   head_compute_dtype: bf16
   enable_engram: true
-  use_fused_lightning_indexer: false
   engram_gate_impl: eager
 
   ops_sparse_flash_mla: eager
+  ops_lightning_indexer_v2: eager
+  ops_sparse_lightning_indexer: eager
   ops_compressor: eager
   ops_hf32_linear: ascendc
   ops_einsum: eager

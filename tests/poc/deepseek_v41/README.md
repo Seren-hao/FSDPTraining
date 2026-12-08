@@ -110,9 +110,9 @@ python -m pip install -e ../FSDPTurbo
 - 图像输入由 Turbo processor 组织为嵌套的 `ImageInput` 列表；本仓 `move_to_device` 原样保留该列表，由 Turbo 模型搬运内部 Tensor，无需模型声明图像透传字段。
 - `model.model_name_or_path`：模型/tokenizer 目录。
 - `model.config_path`：显式指定 Turbo 架构参数 JSON。
-- 算子后端通过`model.ops_<算子名>`配置，例如`model.ops_compressor: eager`，其中`eager`表示PyTorch实现。modeling扫描`model`下所有以`ops_`开头的字段，去掉前缀后传给Turbo；算子名和后端值由Turbo校验，未知算子或非法后端会报错。Training不维护固定算子名单，配置是否影响当前模型取决于模型是否调用对应算子。
+- 算子后端通过`model.ops_<算子名>`配置，例如`model.ops_compressor: eager`，其中`eager`表示PyTorch实现。modeling扫描`model`下所有以`ops_`开头的字段，去掉前缀后传给Turbo；未知算子在初始化时被`OpsConfig`拒绝，非法或不可用的显式后端在算子调用时报错，默认不回退。Training不维护固定算子名单，配置是否影响当前模型取决于模型是否调用对应算子。
 - 可通过命令行`model.ops_sparse_flash_mla=eager model.ops_compressor=eager`覆盖YAML；需要覆盖的字段应先在YAML的`model`中配置，值可以为`null`。未配置的字段不传入，`null`原样传递，由Turbo决定默认后端。DeepSeek-V4.1的`ops_partial_rope`默认使用`eager`以保留FP32旋转系数，其他算子按注册表优先级选择。
-- POC配置的稀疏注意力、compressor、mHC、视觉注意力和`ops_partial_rope`使用`ascendc`，`ops_inplace_rope`使用`triton`；CI小模型的这些算子均使用`eager`。两份配置的`ops_hf32_linear`和`ops_rope`均使用`ascendc`，`ops_einsum`均使用`eager`。
+- POC配置的稀疏注意力、compressor、mHC、视觉注意力和`ops_partial_rope`使用`ascendc`，`ops_inplace_rope`使用`triton`；CI小模型的这些算子均使用`eager`。POC和CI配置的`ops_hf32_linear`和`ops_rope`均使用`ascendc`，`ops_einsum`在POC中使用`deepgemm`、CI中使用`eager`。Indexer改为成对配置：POC使用`ops_quant_lightning_indexer_v2: ascendc`和`ops_quant_sparse_lightning_indexer: ascendc`，CI使用`ops_lightning_indexer_v2: eager`和`ops_sparse_lightning_indexer: eager`。
 - `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek底层调用Turbo的分块输出头，保持`features.loss_cfg.loss_type: raw`。`apply_module: model.head`、`chunk_size: 1024`、`impl_type: legacy`；暂不支持CCE。
 - `features.recompute`：当前对`model.layers.{0-35}.ffn`和`model.vision.blocks.{*}.mlp`开启重计算，未包含MHCPre；不要将配置扩大到整个解码层或注意力模块。
 - `model.enable_shared_expert_overlap: true`显式开启ChunkMoE共享专家首尾通信重叠，要求已安装ChunkMoE入口、`chunk_moe_recompute: false`，且无共享专家分块或独立包装冲突。调用方负责满足这些配置约定，不满足时应关闭开关。设为`false`或省略则关闭共享专家重叠。该开关配置在训练YAML中，无需修改模型JSON。`model.ops_partial_rope: ascendc`开启融合RoPE。Host Engram梯度卸载默认启用，无需配置开关；每个microbatch反向结束后同步搬到CPU并按原顺序合并，释放暂存的设备梯度。

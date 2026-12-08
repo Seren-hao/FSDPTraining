@@ -21,10 +21,10 @@ for test_case in "$@"; do
         exit 2
     fi
     # Temporarily disable the DeepSeek-V4.1 ST case.
-    if [[ "$test_case" == "finetune_deepseek_v41" ]]; then
-        echo "[ST] SKIP ${test_case}: temporarily disabled"
-        continue
-    fi
+    # if [[ "$test_case" == "finetune_deepseek_v41" ]]; then
+    #     echo "[ST] SKIP ${test_case}: temporarily disabled"
+    #     continue
+    # fi
     script="${BASE_DIR}/shell_scripts/${test_case}.sh"
     baseline="${BASE_DIR}/baseline_results/${device}/${test_case}.json"
     log_file="${log_dir}/${test_case}.log"
