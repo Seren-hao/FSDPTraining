@@ -115,6 +115,9 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
         # Map legacy Training configs to Turbo's operator selection.
         if hasattr(config, "engram_gate_impl"):
             ops.setdefault("engram_gate", config.engram_gate_impl)
+        # Packed TND needs the CP attention classes even at cp1; the data side
+        # enables packing through the same switch.
+        context_parallel = bool(getattr(config, "neat_packing", False))
         model = build_deepseek_v41_model(
             model_args=model_args,
             tokenizer=tokenizer,
@@ -124,14 +127,30 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_tnd_vision_flash_attn=getattr(config, "use_tnd_vision_flash_attn", False),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
+            context_parallel=context_parallel,
         )
 
         if is_parallel_state_initialized():
             parallel_state = get_parallel_state()
-            if parallel_state.get_kvallgather_group_size() > 1:
+            group = parallel_state.get_kvallgather_group()
+            if context_parallel:
+                from fsdp_turbo.distributed.context_parallel.kv_allgather.tnd import (
+                    install_tnd_context_parallel,
+                    split_tnd_batch,
+                )
+
+                install_tnd_context_parallel(model, group)
+
+                def split_packed_tnd(module, args, kwargs):
+                    """Keep only this rank's compression-aligned segment of a packed stream."""
+                    split = split_tnd_batch(module, kwargs)
+                    return args, (kwargs if split is None else split)
+
+                model.register_forward_pre_hook(split_packed_tnd, with_kwargs=True)
+            elif parallel_state.get_kvallgather_group_size() > 1:
                 # Turbo owns DeepSeek attention and CP loss. Bind its native
                 # KV-AllGather group before FSDP wraps the model.
-                model.set_context_parallel_group(parallel_state.get_kvallgather_group())
+                model.set_context_parallel_group(group)
         configured_dtype = getattr(config, "dtype", None)
         if isinstance(configured_dtype, str):
             configured_dtype = configured_dtype.strip().lower()

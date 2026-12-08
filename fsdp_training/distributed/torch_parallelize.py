@@ -21,6 +21,9 @@ class ParallelApplier:
             return model
         if config.ring_attention_size > 1:
             raise NotImplementedError("Turbo CP does not implement Ring Attention.")
+        if getattr(model, "tnd_context_parallel", None) is not None:
+            # Packed TND installs its runtime while the model is built.
+            return model
         if config.kvallgather_parallel_size > 1:
             raise NotImplementedError("KV AllGather CP is not supported yet; use Ulysses.")
         if config.tensor_parallel_size > 1:

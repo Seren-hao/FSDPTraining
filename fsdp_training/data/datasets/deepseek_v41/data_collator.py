@@ -48,8 +48,26 @@ class DataCollatorForDeepSeekV41:
         # Capture only the CP size here; DataLoader workers must not use distributed collectives.
         self.cp_size = get_parallel_state().get_kvallgather_group_size() if is_parallel_state_initialized() else 1
 
+    @staticmethod
+    def _collate_packed_tnd(features):
+        """Turn one offline packed row into an unpadded TND stream."""
+        if len(features) != 1:
+            raise ValueError("packed TND requires training.micro_batch_size=1.")
+        feature = features[0]
+        actual_seq_len = torch.as_tensor(list(feature["cu_seqlens"])[1:], dtype=torch.int32)
+        return {
+            "input_ids": torch.as_tensor([feature["input_ids"]], dtype=torch.long),
+            "labels": torch.as_tensor([feature["labels"]], dtype=torch.long),
+            "attention_mask": torch.as_tensor([feature["attention_mask"]], dtype=torch.long),
+            "sfa_layout": "TND",
+            "actual_seq_len": actual_seq_len,
+        }
+
     def __call__(self, features):
         from fsdp_turbo.training.dataloader import _render_multimodal_record
+
+        if "cu_seqlens" in features[0]:
+            return self._collate_packed_tnd(features)
 
         image_column = self.data_collator.image_column
         # Keep Turbo's image-marker/template semantics while letting the

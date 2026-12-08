@@ -1,0 +1,145 @@
+# DeepSeek-V4.1-Flash packed-TND training configuration
+# Megatron/MindSpeed --pack + --neat-pack: several documents per pack, no cross-document attention.
+# Text-only: the DeepSeek dataset factory tokenizes with its own template, packs
+# whole documents offline and the collator hands one unpadded TND stream to the model.
+
+# ---------- Parallelism ----------
+parallel:
+  fully_shard_parallel_size: 8
+  fsdp_plan:
+    apply_modules:
+      - model.embed
+      - model.vision
+      - model.aligner
+      - model.layers.{*}
+      - model.head
+    fsdp_implementation: custom
+    hook_modules:
+      - model.layers.{*}
+      - model.vision
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    cast_forward_inputs: false
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ulysses_parallel_size: 1
+  # cp1: TND still installs its runtime (zero-split arm) but never cuts across ranks.
+  kvallgather_parallel_size: 1
+  expert_parallel_size: 8
+  expert_fully_shard_parallel_size: 1
+  expert_data_parallel_size: 1
+  ep_plan:
+    apply_modules:
+      - model.layers.{*}.ffn.experts
+    dispatcher: all2all
+    use_fused_ops: true
+    fixed_router: true
+
+# ---------- Data ----------
+data:
+  dataset_param:
+    dataset_type: deepseek_v41
+    preprocess_parameters:
+      # The packer reads compress_ratios from this directory's config.json.
+      model_name_or_path: /path/to/DeepSeek-V4.1-Flash
+    attr:
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+
+    basic_parameters:
+      cutoff_len: 4096
+      dataset: /path/to/text_sft.jsonl
+      cache_dir: ./cache_dir/
+      overwrite_cache: false
+      max_samples: null
+      # Text-only packed TND: the dataset factory tokenizes and packs offline.
+      neat_packing: true
+
+  dataloader_param:
+    pin_memory: true
+    shuffle: false
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 8
+    collate_param:
+      collator_id: deepseek_v41
+      ignore_pad_token_for_loss: true
+    enable_preload: false
+
+# ---------- Model ----------
+model:
+  model_id: deepseek_v41
+  # Build the packed-TND attention classes; keep it equal to
+  # basic_parameters.neat_packing.
+  neat_packing: true
+  config_path: ../FSDPTurbo/examples/deepseek_v41/model_config/config_8p_A5.json
+  model_name_or_path: /path/to/DeepSeek-V4.1-Flash
+  dtype: null
+  head_compute_dtype: "bf16"
+  engram_storage_backend: "elastic_buffer"
+  enable_engram: true
+  # TND requires sparse flash attention.
+  use_sparse_flash_attn: true
+  use_fused_lightning_indexer: false
+  # Packed TND supports the fused compressor when the FSDPTurbo version provides it.
+  use_fused_compressor: false
+  use_fused_mhc: false
+  use_triton_inplace_rope: false
+  use_fused_vision_flash_attn: false
+  use_fused_clipped_swiglu: false
+  use_fused_engram: false
+
+# ---------- Features ----------
+features:
+  loss_cfg:
+    loss_type: raw
+  # TND shifts and normalises over the whole pack, so chunked loss conflicts.
+  enable_chunk_loss: false
+  chunkloss_plan:
+    apply_module: model.head
+    chunk_size: 512
+    impl_type: legacy
+  # Per-layer TND state cannot be replayed.
+  recompute: false
+  recompute_plan:
+    apply_modules:
+      - model.layers.{*}.ffn
+
+# ---------- Training ----------
+training:
+  # One pack per micro batch.
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 3.0e-4
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  lr_min: 3.0e-5
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_eps: 1.0e-8
+  train_iters: 100
+  val_interval: 0
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: false
+  use_deter_comp: false
+  plugin:
+    - fsdp_training/models/deepseek_v41
+    - fsdp_training/data/datasets/deepseek_v41
+
+# ---------- Tools ----------
+tools:
+  profile:
+    enable: false
+  memory_profile:
+    enable: false
+  tensorboard:
+    enable: false
