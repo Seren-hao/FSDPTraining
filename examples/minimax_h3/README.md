@@ -27,20 +27,30 @@ MiniMax-H3 的 DiT 结构、权重命名、数据预处理和 Flow Matching 训�
 
 ```text
 url=https://github.com/modelscope/DiffSynth-Studio.git
-commit_id=0ad850953156c028c6334ea8c17c50032a1ef169
+commit_id=35e72140b917cfae1ff66932373bb8f83d66e7aa
 ```
+
+数据预处理依赖上游 PyPI 包 `diffsynth`。该包不随仓库统一安装（训练等其他任务
+不需要它），仅生成预计算缓存需要：使用前单独安装锁定版本
+`pip install diffsynth==2.2.3`，无需单独克隆 DiffSynth-Studio。
+`2.2.3` 与上述 commit 在音频视频条件侧完全一致（全包仅 `pipelines/minimax_h3_image.py`
+一个文件不同，预处理不涉及该文件）。上游代码不做任何修改；torchaudio 解码不可用的
+环境由预处理入口在进程内回退到 PyAV（见「生成预计算缓存」）。
 
 模型权重来自 [MiniMax/MiniMax-H3](https://modelscope.cn/models/MiniMax/MiniMax-H3)。
 
 ### 支持范围
 
 当前实现使用 FSDPTraining 和 FSDPTurbo 进行 DiT 全参数微调，不包含 text encoder、
-Video VAE 和 Audio VAE 的在线训练。训练数据需要先通过 DiffSynth-Studio 编码为 `.pth` 缓存。
-当前提供 FL2VA 训练入口，T2VA 和 Ref2VA 未纳入本示例的支持范围。
+Video VAE 和 Audio VAE 的在线训练。训练数据需要先编码为 `.pth` 缓存，预处理入口已内置本仓
+（见数据集准备及处理一节），无需单独安装 DiffSynth-Studio。当前提供 FL2VA 训练入口；
+T2VA 和 Ref2VA 的训练入口未纳入本示例，但三种任务的预计算缓存均可在仓内生成。
 
-| 任务 | 条件输入 | Transformer | 配置文件 | 启动脚本 |
-| --- | --- | --- | --- | --- |
-| FL2VA | prompt、首帧、尾帧 | `FL2VA/transformer` | `minimax_h3_fl2va.yaml` | `finetune_minimax_h3_fl2va.sh` |
+| 任务 | 条件输入 | Transformer | 配置文件 | 启动脚本 | 预处理脚本 |
+| --- | --- | --- | --- | --- | --- |
+| FL2VA | prompt、首帧、尾帧 | `FL2VA/transformer` | `minimax_h3_fl2va.yaml` | `finetune_minimax_h3_fl2va.sh` | `preprocess_minimax_h3_fl2va.sh` |
+| Ref2VA | prompt、参考图 | — | — | — | `preprocess_minimax_h3_ref2va.sh` |
+| T2VA | prompt | — | — | — | `preprocess_minimax_h3_t2va.sh` |
 
 ## 环境安装
 
@@ -59,8 +69,15 @@ python -m pip install -e ./FSDPTurbo -e ./FSDPTraining \
 cd FSDPTraining
 ```
 
-生成 MiniMax-H3 预计算缓存时还需要 DiffSynth-Studio，请根据其安装指南安装依赖。
-具体参考 `DiffSynth-Studio/examples/minimax_h3/model_training` 下的脚本。
+生成 MiniMax-H3 预计算缓存不需要单独克隆 DiffSynth-Studio，但需要安装预处理专用
+的上游 `diffsynth` 包（text encoder、Video VAE、Audio VAE 与数据加载；训练等任务
+不需要该包，故未列入仓库统一依赖）：
+
+```bash
+python -m pip install diffsynth==2.2.3
+```
+
+版本对应关系与本地适配见版本说明一节。
 
 ## 权重下载
 
@@ -85,7 +102,7 @@ checkpoints/MiniMax-H3/
     └── audio_vae/
 ```
 
-FSDPTraining 训练阶段只读取 `transformer` 目录；其他组件由 DiffSynth-Studio
+FSDPTraining 训练阶段只读取 `transformer` 目录；其他组件由仓内预处理脚本
 在数据预处理阶段使用。已有权重时可建立目录软链接，或修改 YAML 中对应路径。
 
 ## 数据集准备及处理
@@ -106,18 +123,36 @@ MiniMax-H3 使用 24 FPS；视频高度和宽度需要是 32 的倍数，帧数�
 
 ### 生成预计算缓存
 
-使用 DiffSynth-Studio 的 `sft:data_process` 生成缓存，参考入口为：
+本仓内置预处理入口 `fsdp_training/models/minimax_h3/data_process.py`，等价于 DiffSynth-Studio
+的 `sft:data_process` 任务，条件侧组件直接来自单独安装的 `diffsynth==2.2.3`
+（安装方法见环境安装一节；版本对应关系见版本说明一节）。torchaudio 解码不可用的环境（如部分 NPU 容器），
+入口会在进程内自动回退到 PyAV 解码音频，不修改上游代码。
+三种任务各提供一个启动脚本，从仓库根目录运行：
 
-```text
-examples/minimax_h3/model_training/full/MiniMax-H3-FL2VA.sh
+```bash
+# FL2VA：条件 = prompt + 首尾帧 + 音视频
+bash examples/minimax_h3/preprocess_minimax_h3_fl2va.sh
+# Ref2VA：条件 = prompt + 参考图 + 音视频（metadata 为 metadata.json，参考图经 references 字段指定）
+bash examples/minimax_h3/preprocess_minimax_h3_ref2va.sh
+# T2VA：条件 = prompt + 音视频
+bash examples/minimax_h3/preprocess_minimax_h3_t2va.sh
 ```
 
-该文件包含多个数据处理和训练阶段，准备本示例数据时只执行 FL2VA 的数据处理段。
-也可以直接调用 DiffSynth-Studio 的统一训练入口，并设置：
+脚本通过 torchrun 拉起全部进程，按 rank 对数据集做 stride 分片，每个进程将样本缓存写入
+`<OUTPUT_PATH>/<rank>/<i>.pth`。权重与数据的默认路径如下，均可通过环境变量覆盖：
 
-- `--task sft:data_process`；
-- `--model_id_with_origin_paths` 指向 FL2VA 的 text encoder、Video VAE 和 Audio VAE；
-- `--extra_inputs input_audio,input_image,end_image`。
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `MODEL_ROOT` | 权重根目录 | `./checkpoints/MiniMax-H3/<TASK>` |
+| `MODEL_PATHS` | 条件侧模型列表（JSON 数组） | `<MODEL_ROOT>/text_encoder`、`<MODEL_ROOT>/video_vae/source`、`<MODEL_ROOT>/audio_vae` |
+| `PROCESSOR_PATH` | Qwen3-VL processor 路径 | `<MODEL_ROOT>/processor` |
+| `DATASET_BASE_PATH` | 数据集根目录 | `data/diffsynth_example_dataset/minimax_h3/<TASK>` |
+| `DATASET_METADATA_PATH` | metadata 文件路径 | `<DATASET_BASE_PATH>/metadata.csv`（Ref2VA 为 `metadata.json`） |
+| `DATASET_NUM_WORKERS` | DataLoader 工作进程数 | `8` |
+| `HEIGHT` / `WIDTH` | 目标分辨率（须为 32 的倍数） | `480` / `832` |
+| `NUM_FRAMES` | 采样帧数（须满足 17n+5，如 39、56、124） | `124` |
+| `OUTPUT_PATH` | 缓存输出目录 | `./data/minimax_h3/<task>_cache` |
+| `LOG_DIR` | 预处理日志目录 | `logs` |
 
 缓存目录结构可以包含 rank 子目录，FSDPTraining 会递归、按路径排序读取所有 `.pth` 文件：
 
@@ -156,7 +191,7 @@ data/minimax_h3/fl2va_cache/
 
 | 配置项 | 说明 |
 | --- | --- |
-| `data.dataset_param.basic_parameters.dataset_dir` | DiffSynth-Studio 生成的 `.pth` 缓存目录 |
+| `data.dataset_param.basic_parameters.dataset_dir` | 仓内预处理脚本生成的 `.pth` 缓存目录 |
 | `model.model_name_or_path` | 包含 `config.json` 的 transformer 目录 |
 | `training.load` | 初始 HF transformer 权重目录，应与 `model_name_or_path` 一致 |
 
