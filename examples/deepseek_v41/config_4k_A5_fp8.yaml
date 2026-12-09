@@ -29,7 +29,7 @@ parallel:
     chunk_moe_recompute: false
     reuse_dispatch_splits: true
     use_fused_ops: true
-    fixed_router: true
+    fixed_router: false
   split_comm_groups: true
 data:
   dataset_param:
@@ -107,20 +107,7 @@ features:
   recompute: true
   recompute_plan:
     apply_modules:
-    - model.layers.{0-35}.ffn
-    - model.vision.blocks.{*}.mlp
-  enable_activation_offload: true
-  activation_offload_plan:
-    impl: stash
-    apply_modules:
-    - model.layers.0.attn
-    - model.layers.{2-13}.attn
-    - model.layers.{15-39}.attn
-  swap_plan:
-    eviction_policy: size_order
-    capacity_mb: 4096
-    keep_rate: 0.125
-    enable_prefetch: true
+    - model.layers.{*}
 training:
   micro_batch_size: 1
   gradient_accumulation_steps: 4

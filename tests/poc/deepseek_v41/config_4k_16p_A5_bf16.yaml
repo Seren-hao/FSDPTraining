@@ -67,7 +67,7 @@ model:
   model_name_or_path: ./DSV41/models/DeepSeek-V4.1-Flash
   dtype: null
   head_compute_dtype: bf16
-  engram_storage_backend: elastic_buffer
+  engram_storage_backend: host_offload
   enable_engram: true
   enable_shared_expert_overlap: true
   use_fused_clipped_swiglu: true
@@ -113,6 +113,18 @@ features:
     keep_rate: 0.125
     enable_prefetch: true
 training:
+  load: ./DSV41/models/dsv41_16p_ckpt
+  load_format: dcp
+  load_strict: true
+  no_load_optim: true
+  no_load_rng: true
+  # Save model weights once after step 2000; wait for the write to finish.
+  save: ./DSV41/models/dsv41_16p_ckpt
+  save_interval: 0
+  save_format: dcp
+  save_async: false
+  no_save_optim: true
+  no_save_rng: true
   micro_batch_size: 1
   gradient_accumulation_steps: 4
   seed: 42
@@ -138,7 +150,7 @@ training:
   manual_gc_interval: 50
 tools:
   profile:
-    enable: true
+    enable: false
     profile_type: static
     ranks:
     - 0
@@ -156,7 +168,7 @@ tools:
       aic_metrics_type: PipeUtilization
       warmup_steps: 1
   memory_profile:
-    enable: true
+    enable: false
     start_step: 12
     end_step: 13
     save_path: ./DSV41/snapshot
