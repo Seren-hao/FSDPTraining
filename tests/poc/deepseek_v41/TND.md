@@ -1,16 +1,19 @@
 # DeepSeek-V4.1 packed-TND训练
 
-packed-TND把多条文档在离线阶段拼成一条pack，文档之间不互相注意，再交给上下文并行（CP）按压缩比对齐切分。它对应Megatron/MindSpeed的`--pack` + `--neat-pack`；当前支持纯文本数据，图文批次仍走BSND。
+packed-TND把文档组成一条pack，文档之间不互相注意，再交给上下文并行（CP）按压缩比对齐切分。纯文本在数据集工厂离线打包；图文在collator中展开图像token后打包，两者共用`neat_packing`入口。
+
+1M配置`config_1m_16p_A5_bf16.yaml`为**减参减层验证用例，仅使用双机16卡A5**。
 
 ## 开关
 
 | FSDPTraining配置 | 含义 |
 |---|---|
-| `basic_parameters.neat_packing: true` | 打包且不跨文档注意；数据集工厂据此开启离线打包 |
+| `basic_parameters.neat_packing: true` | 纯文本离线打包；声明`attr.images`的图文记录交给Turbo collator打包 |
 | `model.neat_packing: true` | 建模时启用packed-TND的注意力类；必须与上一项同时打开 |
 | `basic_parameters.cutoff_len` | 单个pack的token预算，不得超过模型config的`max_seq_len`（默认4096） |
+| `model.tnd_exchange_style` | `full_prefix`为默认值；1M示例使用`halo_prefix`，缩小raw KV通信范围 |
 
-数据集工厂（`data/datasets/deepseek_v41`）用内置的`deepseek_v41`模板把对话渲染成token，每篇补齐到模型压缩比的lcm后贪心装箱，产出`cu_seqlens`；collator把`cu_seqlens`转成`{"sfa_layout": "TND", "actual_seq_len": ...}`，不再做BSND的padding。图片暂不支持：配置了`images`/`videos`/`audios`列会直接报错。
+纯文本工厂用`deepseek_v41`模板编码对话，每篇补齐到压缩比LCM后贪心装箱，产出`cu_seqlens`；collator将其转成`{"sfa_layout": "TND", "actual_seq_len": ...}`。图文保留`messages/images`，由Turbo processor展开图像token，collator对齐各文档、调整图像位置并生成边界。普通图文记录是一条单文档pack；多文档使用`{"documents": [{"messages": [...], "images": [...]}, ...]}`，不在不同记录间自动装箱。
 
 ## 最小配置
 
@@ -34,7 +37,7 @@ parallel:
 
 model:
   neat_packing: true             # 与basic_parameters.neat_packing同时打开
-  use_sparse_flash_attn: true    # TND的硬前提
+  ops_sparse_flash_mla: ascendc  # TND attention backend
 
 features:
   loss_cfg:
@@ -58,14 +61,14 @@ training:
 
 ## 必须满足的约束
 
-- **数据**：纯文本；带媒体列的配置会被拒绝；
-- **开关**：`model.neat_packing`与`basic_parameters.neat_packing`必须同时为真，二者一致才能同时得到CP注意力类和离线打包；
+- **数据**：支持纯文本、图文；图文须声明`attr.images`，视频和音频暂不支持；
+- **开关**：`model.neat_packing`与`basic_parameters.neat_packing`必须同时为真；不再使用`model.sfa_layout`选择训练路径；
 - **长度上限**：`cutoff_len`不得超过模型config的`max_seq_len`（键名即`ModelArgs`字段名，缺省4096），否则pack的位置会超出RoPE预计算的频率表；
-- **长度**：每篇文档的长度必须是所有生效压缩比的公倍数（由工厂补齐，模型侧还会再校验一次，不满足直接报错）；
+- **长度**：每篇文档的长度必须是所有生效压缩比的公倍数；纯文本由工厂补齐，图文由collator补齐；
 - **batch**：`training.micro_batch_size`必须为1，否则collator会报错；
-- **损失**：`features.loss_cfg.loss_type`必须为`raw`，且`enable_chunk_loss=false`——TND的loss在整条pack上做移位与归一，分块头按本地块归一，两者口径不同；
-- **重计算**：`features.recompute=false`——注意力重放会读到后续源层覆盖后的KV运行态；
-- **CP**：`ulysses_parallel_size`与`kcp_parallel_size`必须为1，序列切分只走`kvallgather_parallel_size`。
+- **损失**：`features.loss_cfg.loss_type`使用`raw`；可开启`enable_chunk_loss`，使用`model.head`和`legacy`实现，按全局有效目标数归一化并屏蔽跨文档目标；
+- **重计算**：可开启整层重计算，设置`flatten_inputs: true`，同层不要同时配置整层和FFN的嵌套重计算；
+- **CP**：`ulysses_parallel_size`、`ring_attention_size`和`tensor_parallel_size`必须为1，序列切分走`kvallgather_parallel_size`。
 
 ## 常见启动错误
 
@@ -73,5 +76,5 @@ training:
 |---|---|
 | `TND sequence lengths must be divisible by every active compression ratio` | 工厂没有读到模型配置的`compress_ratios`，检查`preprocess_parameters.model_name_or_path`指向的`config.json` |
 | `packed TND requires training.micro_batch_size=1` | 一个micro batch放了多条pack，改为1，用梯度累积扩大batch |
-| `packed TND currently supports text-only data` | 数据带图片/视频/音频，暂不支持，改用纯文本或去掉`neat_packing` |
-| loss 口径异常（未报错） | 检查`loss_type`是否为`raw`、是否开了`enable_chunk_loss`或`recompute` |
+| `packed TND does not support video/audio columns` | 移除不受支持的视频或音频输入；图文须声明`attr.images` |
+| loss口径异常（未报错） | 检查`loss_type: raw`、标签屏蔽和重计算配置；纯文本SFT与图文路径的监督范围不同 |

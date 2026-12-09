@@ -114,12 +114,13 @@ python -m pip install -e ../FSDPTurbo
 - 可通过命令行`model.ops_sparse_flash_mla=eager model.ops_compressor=eager`覆盖YAML；需要覆盖的字段应先在YAML的`model`中配置，值可以为`null`。未配置的字段不传入，`null`原样传递，由Turbo决定默认后端。DeepSeek-V4.1的`ops_partial_rope`默认使用`eager`以保留FP32旋转系数，其他算子按注册表优先级选择。
 - POC配置的稀疏注意力、compressor、mHC、视觉注意力和`ops_partial_rope`使用`ascendc`，`ops_inplace_rope`使用`triton`；CI小模型的这些算子均使用`eager`。POC和CI配置的`ops_hf32_linear`和`ops_rope`均使用`ascendc`，`ops_einsum`在POC中使用`deepgemm`、CI中使用`eager`。Indexer改为成对配置：POC使用`ops_quant_lightning_indexer_v2: ascendc`和`ops_quant_sparse_lightning_indexer: ascendc`，CI使用`ops_lightning_indexer_v2: eager`和`ops_sparse_lightning_indexer: eager`。
 - `features.enable_chunk_loss`、`features.chunkloss_plan`：DeepSeek底层调用Turbo的分块输出头，保持`features.loss_cfg.loss_type: raw`。`apply_module: model.head`、`chunk_size: 1024`、`impl_type: legacy`；暂不支持CCE。
-- `features.recompute`：当前对`model.layers.{0-35}.ffn`和`model.vision.blocks.{*}.mlp`开启重计算，未包含MHCPre；不要将配置扩大到整个解码层或注意力模块。
+- 图文1M为**减参减层验证用例，仅使用双机16卡A5**，配置为`config_1m_16p_A5_bf16.yaml`，同时开启数据与模型的`neat_packing`，启动方式及图文打包流程见[TND说明](./TND.md)。
+- `features.recompute`：40层配置对 `model.layers.{0-35}.ffn` 和 `model.vision.blocks.{*}.mlp` 开启重计算。TND 1M配置对全部4层完整Block开启重计算，并设置 `flatten_inputs: true`。完整Block重计算会增加计算和通信量，不要同时将同一层的 `.ffn` 配为单独重计算目标。
 - `model.enable_shared_expert_overlap: true`显式开启ChunkMoE共享专家首尾通信重叠，要求已安装ChunkMoE入口、`chunk_moe_recompute: false`，且无共享专家分块或独立包装冲突。调用方负责满足这些配置约定，不满足时应关闭开关。设为`false`或省略则关闭共享专家重叠。该开关配置在训练YAML中，无需修改模型JSON。`model.ops_partial_rope: ascendc`开启融合RoPE。Host Engram梯度卸载默认启用，无需配置开关；每个microbatch反向结束后同步搬到CPU并按原顺序合并，释放暂存的设备梯度。
 - `features.activation_offload_plan`：使用stash卸载第0、2–13、15–39层attention，共38层；当前不卸载MHC激活。
 - `features.swap_plan`：使用`eviction_policy: size_order`、`capacity_mb: 4096`、`keep_rate: 0.125`和预取，保留软阈值为512MiB。
 - 优化器和学习率调度统一使用 `training.optimizer`、`lr`、`lr_decay_style`、`lr_warmup_ratio`、`lr_min` 等通用配置。没有 Host Engram 表时保持原有优化器流程；存在时，通用构建器排除 Host 表后构建 dense 优化器（保留参数分组、EP 和学习率缩放），由本仓 `MultiOptimizer` 组合 dense 优化器与 Turbo `ActiveRowAdam`，传入 Host 表缓存的稀疏梯度并管理梯度清理。Training 的 `ModelState` 保存模型权重、Host 表及元数据，`OptimizerState` 保存普通和稀疏优化器状态。scheduler 走通用 `MultiLRScheduler` 分支，按相同的 warmup/decay 规则调度各子优化器，以 `dense`、`engram_sparse` 为键保存状态；不再读取旧的 `model_optimizer` checkpoint、scheduler 列表格式或数字键格式。
-- 分块 loss 和 FFN 重计算当前要求关闭 CP。分块 loss 不能与覆盖 `model.head`、`model` 或根模块的激活卸载配置同时使用。有标签时分块模式只返回 loss，`logits` 为 `None`。
+- 分块 loss 和上述完整 Block 重计算可用于 DeepSeek 原生 KV-AllGather CP。分块 loss 不能与覆盖 `model.head`、`model` 或根模块的激活卸载配置同时使用。有标签时分块模式只返回 loss，`logits` 为 `None`。
 - `training`：默认`micro_batch_size: 1`、`gradient_accumulation_steps: 4`、`optimizer: adamw`和`train_iters: 2000`；学习率及batch参数按训练计划调整。
 - 模型不再提供`max_batch_size`。普通缓存按实际输入batch初始化；Host Engram按实际查询量管理容量，无需从训练框架传入microbatch。ElasticBuffer在查询时统一EP长度并复用对应容量的实例，前后向绑定同一实例；纯PyTorch后端按实际接收行数扩容并复用pinned暂存区；冻结的Host表不建立反向上下文。调整训练或验证batch无需同步修改模型JSON。ElasticBuffer每次查询新增一次EP长度同步，其性能开销需上机验证。
 - `tools`：profiling仅采rank0，窗口为[9,10)，warmup=1。默认MXFP8配置使用`analyse_flag: false`，训练期间只采集、结束后手动解析；BF16配置使用`analyse_flag: true`在线解析。显存快照采第12–13步、rank0。`run.sh`直接使用YAML中的采集配置。

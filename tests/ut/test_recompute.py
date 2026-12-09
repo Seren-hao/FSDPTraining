@@ -22,7 +22,8 @@ class _CountingLayer(nn.Module):
 
     def forward(self, value):
         self.calls += 1
-        return self.linear(value).relu()
+        result = self.linear(value).relu()
+        return result
 
 
 class _ToyModel(nn.Module):

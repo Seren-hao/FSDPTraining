@@ -1,11 +1,12 @@
 """DeepSeek-V4.1 multimodal collator backed by FSDPTurbo."""
 
 import math
+from types import SimpleNamespace
 
 import torch
 import torch.nn.functional as F
 
-from fsdp_training.utils.register import  collator_register
+from fsdp_training.utils.register import collator_register
 from fsdp_training.distributed.parallel_state import get_parallel_state, is_parallel_state_initialized
 
 
@@ -36,10 +37,15 @@ class DataCollatorForDeepSeekV41:
         if processor is None:
             raise ValueError("DataCollatorForDeepSeekV41 requires a processor or model.")
 
+        self.neat_packing = dataset_param is not None and dataset_param.basic_parameters.neat_packing
         self.data_collator = _MultimodalCollator(
             processor,
             image_column or "images",
             max_seq_length=max_seq_length,
+            data_cfg=(
+                SimpleNamespace(max_seq_length=max_seq_length or processor.model_args.max_seq_len)
+                if self.neat_packing else None
+            ),
         )
         self.ignore_pad_token_for_loss = ignore_pad_token_for_loss
         self.pad_token_id = getattr(processor.tokenizer, "pad_token_id", None)
@@ -72,14 +78,20 @@ class DataCollatorForDeepSeekV41:
         image_column = self.data_collator.image_column
         # Keep Turbo's image-marker/template semantics while letting the
         # shared dataset factory operate independently of the model.
-        features = [
-            feature if "text" in feature else _render_multimodal_record(
+        def render(feature):
+            return feature if "text" in feature else _render_multimodal_record(
                 feature["messages"], feature.get(image_column), self.data_collator.processor, image_column
             )
-            for feature in features
-        ]
+
+        if self.neat_packing:
+            if len(features) != 1:
+                raise ValueError("DeepSeek TND requires micro_batch_size=1.")
+            documents = features[0].get("documents") or [features[0]]
+            features = [{"documents": [render(doc) for doc in documents], "sfa_layout": "TND"}]
+        else:
+            features = [render(feature) for feature in features]
         batch = self.data_collator(features)
-        if self.cp_size > 1:
+        if self.cp_size > 1 and not self.neat_packing:
             from fsdp_turbo.models.deepseek.deepseek_v41.context_parallel import validate_sequence_length
 
             layout = batch.get("sfa_layout", "BSND")
@@ -117,7 +129,7 @@ class DataCollatorForDeepSeekV41:
             batch["labels"] = F.pad(
                 batch["labels"].masked_fill(~attention_mask.bool(), -100), (0, padding), value=-100
             )
-        if not self.ignore_pad_token_for_loss and self.pad_token_id is not None:
+        if not self.neat_packing and not self.ignore_pad_token_for_loss and self.pad_token_id is not None:
             padding_positions = (batch["input_ids"] == self.pad_token_id) & (batch["attention_mask"] == 0)
             batch["labels"][padding_positions] = self.pad_token_id
         return batch

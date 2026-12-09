@@ -24,14 +24,14 @@ class ParallelApplier:
         if getattr(model, "tnd_context_parallel", None) is not None:
             # Packed TND installs its runtime while the model is built.
             return model
-        if config.kvallgather_parallel_size > 1:
-            raise NotImplementedError("KV AllGather CP is not supported yet; use Ulysses.")
         if config.tensor_parallel_size > 1:
             raise NotImplementedError("Turbo CP with TP is not adapted yet.")
         loss_config = getattr(self.feature_config, "loss_cfg", None)
-        if (getattr(loss_config, "loss_type", "default") != "default"
+        if (getattr(loss_config, "loss_type", "default") not in ("default", "raw")
                 or getattr(loss_config, "router_aux_loss_coef", 0) > 0):
-            raise NotImplementedError("Turbo CP requires default loss without router auxiliary loss.")
+            raise NotImplementedError(
+                "Turbo CP requires default or raw loss without router auxiliary loss."
+            )
         if not callable(getattr(model, "configure_context_parallel", None)):
             raise NotImplementedError("The model must implement configure_context_parallel() in Turbo modeling.")
         model.configure_context_parallel(

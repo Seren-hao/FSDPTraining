@@ -1,0 +1,175 @@
+# A5 two-node 16P, TND 1M validation (10 steps, lr=1e-6).
+# Launch on both nodes with CONFIG_FILE=<this YAML> bash tests/poc/deepseek_v41/run.sh "<node0> <node1>".
+# Retains the reference four-layer model and fixed_router benchmark setting.
+# Existing messages records become single-document packs; documents lists are also accepted.
+# Fused compressor stays disabled for multi-document packs.
+parallel:
+  fully_shard_parallel_size: 16
+  fsdp_plan:
+    apply_modules:
+    - model.embed
+    - model.vision
+    - model.aligner
+    - model.layers.{*}
+    - model.head
+    hook_modules:
+    - model.layers.{*}
+    - model.vision
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    cast_forward_inputs: false
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+    backward_prefetch_on_moe_input: false
+  ulysses_parallel_size: 1
+  kvallgather_parallel_size: 16
+  expert_parallel_size: 8
+  expert_fully_shard_parallel_size: 1
+  # Keep EP within each node; replicate experts across nodes to avoid weight all-gathers.
+  expert_data_parallel_size: 2
+  ep_plan:
+    apply_modules:
+    - model.layers.{*}.ffn.experts
+    dispatcher: chunkmoe
+    use_fused_ops: true
+    # 1M / CP16 / 4 = 16K tokens per chunk, matching the 8P configuration.
+    moe_num_chunks: 2
+    chunk_moe_recompute: true
+    fixed_router: true
+data:
+  dataset_param:
+    dataset_type: deepseek_v41
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+    basic_parameters:
+      # Image records are packed by the Turbo collator after image-token expansion.
+      neat_packing: true
+      cutoff_len: 1048576
+      dataset: ./DSV41/datasets/mock/mock_data_pic_num_2_textlen_4096.jsonl
+      cache_dir: ./cache_dir/tnd_1m_16p/
+      overwrite_cache: false
+      max_samples: null
+  dataloader_param:
+    pin_memory: true
+    shuffle: false
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: BaseRandomBatchSampler
+    num_workers: 8
+    collate_param:
+      collator_id: deepseek_v41
+      ignore_pad_token_for_loss: true
+    enable_preload: false
+model:
+  model_id: deepseek_v41
+  config_path: ./tests/poc/deepseek_v41/model_config/config_4L_32E.json
+  model_name_or_path: ./DSV41/models/DeepSeek-V4.1-Flash
+  dtype: null
+  head_compute_dtype: bf16
+  engram_storage_backend: host_offload
+  enable_engram: true
+  enable_long_sequence_chunking: true
+  long_sequence_chunking_plan:
+    index_query_tile: 32768
+    attention_query_tile: 32768
+    shared_expert_chunk_size: 16384
+    mhc_pre_sequence_tile_size: 32768
+  ops_quant_lightning_indexer_v2: ascendc
+  ops_quant_sparse_lightning_indexer: ascendc
+  ops_sparse_flash_mla: ascendc
+  ops_compressor: eager
+  ops_hf32_linear: ascendc
+  ops_einsum: eager
+  ops_vision_flash_attention: ascendc
+  ops_rope: ascendc
+  ops_inplace_rope: eager
+  ops_partial_rope: eager
+  ops_mhc_pre_sinkhorn_premix: ascendc
+  ops_mhc_post: ascendc
+  use_fused_clipped_swiglu: true
+  ops_engram_gate: pypto
+  neat_packing: true
+  tnd_exchange_style: halo_prefix
+features:
+  loss_cfg:
+    loss_type: raw
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: model.head
+    chunk_size: 8192
+    impl_type: legacy
+  recompute: true
+  recompute_plan:
+    apply_modules:
+    - model.layers.{*}
+    flatten_inputs: true
+    op_replay_scopes:
+    - name: fused_indexer
+      apply_modules:
+      - model.layers.{*}.attn
+      cache_ops:
+      - cann_ops_transformer.quant_lightning_indexer.default
+      - cann_ops_transformer.quant_lightning_indexer.candidate
+      - cann_ops_transformer.quant_sparse_lightning_indexer.default
+      save_rng: false
+  enable_activation_offload: false
+  activation_offload_plan:
+    impl: stash
+    apply_modules:
+    - model.layers.1.ffn
+    - model.layers.2.ffn
+  swap_plan:
+    capacity_mb: 1024
+    keep_rate: 0.25
+    enable_prefetch: true
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 1.0e-6
+  lr_decay_style: cosine
+  lr_warmup_ratio: 0.0
+  lr_min: 1.0e-6
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_eps: 1.0e-08
+  train_iters: 10
+  val_interval: 0
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: false
+  use_deter_comp: false
+  plugin:
+  - fsdp_training/models/deepseek_v41
+  - fsdp_training/data/datasets/deepseek_v41
+tools:
+  profile:
+    enable: false
+    profile_type: static
+    ranks:
+    - 0
+    - 7
+    - 8
+    - 15
+    static_param:
+      level: level1
+      start_step: 4
+      end_step: 5
+      save_path: ./DSV41/profiles/dsv41_tnd_1m_16p
+      with_cpu: true
+      record_shapes: true
+      with_memory: false
+      with_stack: false
+      analyse_flag: true
+  memory_profile:
+    enable: false
+  tensorboard:
+    enable: false

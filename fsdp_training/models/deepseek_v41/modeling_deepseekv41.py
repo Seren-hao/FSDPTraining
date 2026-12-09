@@ -99,7 +99,14 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
         else:
             model_args = build_deepseek_v41_model_args(model_name_or_path=model_config_source or tokenizer_path)
         model_args = replace(
-            model_args, enable_shared_expert_overlap=getattr(config, "enable_shared_expert_overlap", False)
+            model_args,
+            enable_shared_expert_overlap=getattr(config, "enable_shared_expert_overlap", False),
+            enable_long_sequence_chunking=getattr(
+                config, "enable_long_sequence_chunking", model_args.enable_long_sequence_chunking
+            ),
+            long_sequence_chunking_plan=getattr(
+                config, "long_sequence_chunking_plan", model_args.long_sequence_chunking_plan
+            ),
         )
         enable_engram = getattr(config, "enable_engram", True)
         if prepare_deepseek_v41_tokenizer(tokenizer, model_args) or not enable_engram:
@@ -138,7 +145,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
                     split_tnd_batch,
                 )
 
-                install_tnd_context_parallel(model, group)
+                install_tnd_context_parallel(model, group, config)
 
                 def split_packed_tnd(module, args, kwargs):
                     """Keep only this rank's compression-aligned segment of a packed stream."""

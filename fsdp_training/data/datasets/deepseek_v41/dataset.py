@@ -174,16 +174,15 @@ def load_deepseek_v41_dataset(basic_param, preprocess_param, dataset_param):
     )
     with cache_lock:
         if basic_param.get("neat_packing"):
-            if any(attr.get(name) for name in ("images", "videos", "audios")):
-                raise ValueError(
-                    "packed TND currently supports text-only data; image/video/audio columns "
-                    "are not supported yet."
+            if any(attr.get(name) for name in ("videos", "audios")):
+                raise ValueError("packed TND does not support video/audio columns.")
+            # Images must expand before document alignment, so the collator packs them.
+            if not attr.get("images"):
+                return _pack_documents(
+                    dataset, conversation_column, role_aliases, role_key, content_key, basic_param, preprocess_param
                 )
-            return _pack_documents(
-                dataset, conversation_column, role_aliases, role_key, content_key, basic_param, preprocess_param
-            )
 
-        def normalize_record(example):
+        def normalize_document(example):
             messages = example[conversation_column]
             if isinstance(messages, str):
                 import json
@@ -200,8 +199,15 @@ def load_deepseek_v41_dataset(basic_param, preprocess_param, dataset_param):
             # collator, so the dataset factory needs no model or Trainer callback.
             return {"messages": normalized_messages, image_column: example.get(image_column)}
 
+        def normalize_record(example):
+            if example.get("documents"):
+                return {"documents": [normalize_document(doc) for doc in example["documents"]]}
+            return normalize_document(example)
+
         return dataset.map(
             normalize_record,
             remove_columns=dataset.column_names,
             load_from_cache_file=not basic_param.get("overwrite_cache", False),
+            # Long records can overflow Arrow's string offsets in the default 1000-row write batch.
+            writer_batch_size=32,
         )
