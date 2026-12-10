@@ -19,13 +19,17 @@ from transformers import AutoConfig, AutoProcessor, GenerationConfig
 
 from fsdp_training.checkpoint.dcp_utils import (
     extract_metadata,
+    load_dcp_entries,
     load_metadata,
     merge_meta_info,
     partial_load_dcp_state_dict,
     partial_save_dcp_state_dict,
     save_metadata,
 )
-from fsdp_training.checkpoint.hf_utils import find_safetensors_index
+from fsdp_training.checkpoint.hf_utils import (
+    find_safetensors_index,
+    merge_lora_weights,
+)
 from fsdp_training.checkpoint.quant_utils import copy_hf_assets, strip_quantization_config
 from fsdp_training.checkpoint.utils import get_checkpoint_name, read_metadata
 from fsdp_training.utils.constants import (
@@ -33,6 +37,8 @@ from fsdp_training.utils.constants import (
     DIR_MODE,
     FILE_MODE,
     LATEST_TXT,
+    LORA_A_SUFFIX,
+    LORA_B_SUFFIX,
 )
 
 logger = logging.getLogger(__name__)
@@ -243,6 +249,69 @@ def _is_mtp_key(key: str) -> bool:
     return key.startswith("mtp.")
 
 
+def _merge_lora_keys_from_dcp(
+    load_dir: str | Path,
+    metadata,
+    weight_transform,
+    scaling: float,
+) -> tuple[dict[str, torch.Tensor], set[str]]:
+    """Merge DCP-stored LoRA adapters into their frozen base weights.
+
+    Checkpoints saved with ``lora.enable`` keep the untouched base weight
+    (``<prefix>.weight``, normalized by ``remove_base_layer_keys``) beside the
+    separate ``<prefix>.lora_{A,B}.default.weight`` adapters. Rebuilding
+    ``W + scaling * B @ A`` here reproduces the online ``save_format: "hf"``
+    merged export; without it the adapters are silently dropped by the HF
+    weight_map routing and the export degrades to the base model.
+
+    Adapters are tiny (``rank x in`` plus ``out x rank`` per target), so all
+    affected tensors are loaded eagerly. Returns ``(overrides, dropped_dcp_keys)``
+    where ``overrides`` maps released HF keys to the merged tensors and
+    ``dropped_dcp_keys`` lists the DCP keys (merged base keys and the adapter
+    entries) that must be removed from the per-shard routing: the frozen base
+    values otherwise shadow the merged ones via the ``setdefault`` backfill,
+    and unindexed (``allowed_hf_keys is None``) shards would leak the raw
+    adapters into the export.
+    """
+    a_keys = sorted(
+        fqn for fqn in metadata.state_dict_metadata if fqn.endswith(LORA_A_SUFFIX)
+    )
+    if not a_keys:
+        logger.warning(
+            "LoRA scaling was provided but the checkpoint stores no %s adapters; nothing to merge.",
+            LORA_A_SUFFIX,
+        )
+        return {}, set()
+
+    needed = []
+    for a_key in a_keys:
+        prefix = a_key.removesuffix(LORA_A_SUFFIX)
+        needed.extend((f"{prefix}.weight", a_key, f"{prefix}{LORA_B_SUFFIX}"))
+    missing = [fqn for fqn in needed if fqn not in metadata.state_dict_metadata]
+    if missing:
+        raise KeyError(f"LoRA merge is missing expected DCP keys: {missing}")
+
+    entries = load_dcp_entries(load_dir, metadata, needed)
+    overrides: dict[str, torch.Tensor] = {}
+    dropped_dcp_keys: set[str] = set(needed)
+    for a_key in a_keys:
+        prefix = a_key.removesuffix(LORA_A_SUFFIX)
+        base_key = f"{prefix}.weight"
+        b_key = f"{prefix}{LORA_B_SUFFIX}"
+        merged = merge_lora_weights(
+            {base_key: entries[base_key], a_key: entries[a_key], b_key: entries[b_key]},
+            scaling=scaling,
+        )
+        # Strip one leading container segment, mirroring
+        # _process_single_dcp_shard, so the pipeline sees at most one
+        # ``model.`` prefix and emits the released key.
+        transform_key = base_key.removeprefix("model.")
+        for hf_key, hf_tensor in weight_transform.dcp_to_hf(transform_key, merged[base_key]).items():
+            overrides[hf_key] = hf_tensor
+        logger.info("Merged LoRA adapter %s into %s (scaling=%g).", prefix, transform_key, scaling)
+    return overrides, dropped_dcp_keys
+
+
 def has_mtp_expert_weights(load_dir: str | Path) -> bool:
     storage_path = locate_dcp_storage_dir(load_dir)
     metadata = load_metadata(FileSystemReader(str(storage_path)))
@@ -400,8 +469,14 @@ def merge_dcp_to_hf_sharded(
     to_bf16: bool = False,
     num_workers: int = 0,
     keep_origin_mtp_weights: bool = False,
+    lora_scaling: Optional[float] = None,
 ) -> None:
-    """Convert a DCP checkpoint directory into HF-compatible safetensors."""
+    """Convert a DCP checkpoint directory into HF-compatible safetensors.
+
+    With ``lora_scaling`` (the training ``lora_alpha / lora_rank``), LoRA
+    adapters stored in the checkpoint are merged into their base weights so
+    the export matches the online ``save_format: "hf"`` merged output.
+    """
     storage_path = locate_dcp_storage_dir(load_dir)
     assets_path = Path(model_assets_dir)
     if not assets_path.is_dir():
@@ -414,6 +489,19 @@ def merge_dcp_to_hf_sharded(
 
     reader = FileSystemReader(str(storage_path))
     metadata = load_metadata(reader)
+    # Merge LoRA adapters before the routing pass so the merged values (not
+    # the frozen DCP ones) reach the export.
+    lora_overrides: dict[str, torch.Tensor] = {}
+    lora_dcp_keys: set[str] = set()
+    if lora_scaling is not None:
+        if weight_transform is None:
+            raise ValueError(
+                "lora_scaling requires a registered weight transform pipeline "
+                "to map merged weights onto the released keys."
+            )
+        lora_overrides, lora_dcp_keys = _merge_lora_keys_from_dcp(
+            storage_path, metadata, weight_transform, lora_scaling
+        )
     index_file = find_safetensors_index(assets_path)
     tasks = []
     if index_file is not None:
@@ -441,10 +529,17 @@ def merge_dcp_to_hf_sharded(
         # Validate before writing anything so an incomplete export fails fast.
         _check_expected_hf_keys(set(weight_map), predicted_keys | set(origin_mtp_weights))
 
+        # Merged LoRA base weights arrive via extra_weights; drop their DCP
+        # keys (and the raw adapter entries) from the routing so the frozen
+        # values loaded there cannot shadow the merged ones.
+        for keys in file_to_dcp_keys.values():
+            keys -= lora_dcp_keys
+
         for idx, (filename, hf_keys) in enumerate(sorted(file_to_hf_keys.items())):
             extra_weights = {
                 key: tensor
-                for key, tensor in origin_mtp_weights.items()
+                for source in (origin_mtp_weights, lora_overrides)
+                for key, tensor in source.items()
                 if weight_map.get(key) == filename
             }
             tasks.append(
@@ -452,13 +547,19 @@ def merge_dcp_to_hf_sharded(
             )
     else:
         filename = get_single_safetensors_filename(assets_path)
+        single_extra = {**origin_mtp_weights, **lora_overrides}
+        lora_adapter_keys = {
+            fqn
+            for fqn in metadata.state_dict_metadata
+            if fqn.endswith((LORA_A_SUFFIX, LORA_B_SUFFIX))
+        }
         tasks.append(
             (
                 0,
                 filename,
-                set(metadata.state_dict_metadata),
+                set(metadata.state_dict_metadata) - lora_dcp_keys - lora_adapter_keys,
                 None,
-                origin_mtp_weights,
+                single_extra,
                 storage_path,
             )
         )

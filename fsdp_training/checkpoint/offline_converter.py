@@ -1,6 +1,7 @@
 """Standalone Hugging Face and DCP checkpoint conversion CLI."""
 
 import argparse
+import math
 from typing import Optional, Sequence
 
 from fsdp_training.checkpoint.convert import build_weight_transform
@@ -39,6 +40,20 @@ def hf_to_dcp(
     )
 
 
+def _validate_lora_args(
+    lora_alpha: Optional[float],
+    lora_rank: Optional[int],
+) -> None:
+    if (lora_alpha is None) != (lora_rank is None):
+        raise ValueError("lora_alpha and lora_rank must be provided together.")
+    if lora_alpha is None:
+        return
+    if lora_rank <= 0:
+        raise ValueError(f"lora_rank must be positive, got {lora_rank}.")
+    if not math.isfinite(lora_alpha) or lora_alpha <= 0:
+        raise ValueError(f"lora_alpha must be a finite positive number, got {lora_alpha}.")
+
+
 def dcp_to_hf(
     model_id: str,
     dcp_dir: str,
@@ -47,8 +62,19 @@ def dcp_to_hf(
     to_bf16: bool = False,
     num_workers: int = 0,
     keep_origin_mtp_weights: bool = False,
+    lora_alpha: Optional[float] = None,
+    lora_rank: Optional[int] = None,
 ) -> None:
-    """Convert a DCP checkpoint directory to Hugging Face safetensors."""
+    """Convert a DCP checkpoint directory to Hugging Face safetensors.
+
+    ``lora_alpha``/``lora_rank`` must mirror the training LoRA config: when
+    given, adapters stored in the DCP checkpoint are merged into their base
+    weights (``W + alpha/rank * B @ A``), reproducing the online
+    ``save_format: "hf"`` merged export. Without them the adapters are
+    dropped and the export equals the frozen base model.
+    """
+    _validate_lora_args(lora_alpha, lora_rank)
+    lora_scaling = float(lora_alpha) / lora_rank if lora_alpha is not None else None
     transform = _build_required_transform(model_id, origin_hf_dir)
     merge_dcp_to_hf_sharded(
         load_dir=dcp_dir,
@@ -58,6 +84,7 @@ def dcp_to_hf(
         to_bf16=to_bf16,
         num_workers=num_workers,
         keep_origin_mtp_weights=keep_origin_mtp_weights,
+        lora_scaling=lora_scaling,
     )
 
 
@@ -149,6 +176,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep original MTP weights when they are absent from DCP.",
     )
     parser.add_argument(
+        "--lora_alpha",
+        type=float,
+        default=None,
+        help=(
+            "Training LoRA alpha; together with --lora_rank it merges the "
+            "adapters stored in the DCP checkpoint into the exported base weights."
+        ),
+    )
+    parser.add_argument(
+        "--lora_rank",
+        type=int,
+        default=None,
+        help="Training LoRA rank; required together with --lora_alpha for a merged LoRA export.",
+    )
+    parser.add_argument(
         "--num_workers",
         type=int,
         default=0,
@@ -238,6 +280,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     if args.origin_hf_dir is None:
         parser.error("--origin_hf_dir is required for dcp_to_hf")
+    try:
+        _validate_lora_args(args.lora_alpha, args.lora_rank)
+    except ValueError as exc:
+        parser.error(str(exc))
     dcp_to_hf(
         model_id=args.model_id,
         dcp_dir=args.dcp_dir,
@@ -246,6 +292,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         to_bf16=args.to_bf16,
         keep_origin_mtp_weights=args.keep_origin_mtp_weights,
         num_workers=args.num_workers,
+        lora_alpha=args.lora_alpha,
+        lora_rank=args.lora_rank,
     )
 
 

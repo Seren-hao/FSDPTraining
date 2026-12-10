@@ -86,6 +86,8 @@ python -m fsdp_training.checkpoint.offline_converter quantize \
 | `--origin_hf_dir` | `dcp_to_hf`：原始 HF 目录，提供 config、tokenizer 和分片布局，必填。`quantize`：原始量化 HF 目录，必填。 |
 | `--to_bf16` | 仅 `dcp_to_hf`：导出的浮点权重转为 BF16，包括 `--keep_origin_mtp_weights` 回填的 MTP 权重。 |
 | `--keep_origin_mtp_weights` | 仅 `dcp_to_hf`：DCP 中没有 MTP 专家权重时，从 `--origin_hf_dir` 回填原始 MTP 权重。 |
+| `--lora_alpha` | 仅 `dcp_to_hf`：与训练配置一致的 LoRA alpha，需与 `--lora_rank` 成对传入，用于将 DCP 中的 LoRA adapter 合并进基座权重后再导出 HF。 |
+| `--lora_rank` | 仅 `dcp_to_hf`：与训练配置一致的 LoRA rank，需与 `--lora_alpha` 成对传入。 |
 | `--num_workers` | 并行处理的分片数，默认 `0`，表示逐个分片串行转换。用法与限制见下文。 |
 | `--plugin` | 选择 pipeline 前需要导入的插件包。 |
 
@@ -97,6 +99,14 @@ python -m fsdp_training.checkpoint.offline_converter quantize \
 或 DCP 中缺少非 MTP 权重时，转换直接报错。DCP 中没有 MTP 权重时默认不导出 MTP，
 并给出告警；加 `--keep_origin_mtp_weights` 可从 `--origin_hf_dir` 回填原始 MTP 权重
 （开启 `--to_bf16` 时同样转为 BF16）。导出目录中的索引按实际写出的权重重新生成。
+
+### LoRA 权重离线合并说明
+
+若训练开启了 LoRA 并以 DCP 格式保存了 checkpoint，可在 `dcp_to_hf` 时成对传入
+`--lora_alpha` 与 `--lora_rank`（与训练配置保持一致），转换工具会按
+`W + (lora_alpha / lora_rank) * B @ A` 在 FP32 精度下将 adapter 合并进基座权重
+并转回基座精度导出，结果与在线 `save_format: "hf"` 合并导出一致；不传则按原始
+基座权重导出并忽略 adapter 键。
 
 ### `--num_workers` 的用法与限制
 

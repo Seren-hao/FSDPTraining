@@ -17,6 +17,7 @@ from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
 
 from fsdp_training import envs
 from fsdp_training.checkpoint.utils import remove_base_layer_keys
+from fsdp_training.utils.constants import LORA_A_SUFFIX, LORA_B_SUFFIX
 from fsdp_training.utils.utils import tensor_to_dtensor_local
 from fsdp_training.log import print_rank
 
@@ -293,12 +294,9 @@ def merge_lora_weights(
     is needed to contract with ``lora_B``), so ``lora_A`` is redistributed to
     replicated placement before calculating the update.
     """
-    suffix_a = ".lora_A.default.weight"
-    suffix_b = ".lora_B.default.weight"
-
-    for lora_a_key in [key for key in state_dict if key.endswith(suffix_a)]:
-        prefix = lora_a_key.removesuffix(suffix_a)
-        lora_b_key = f"{prefix}{suffix_b}"
+    for lora_a_key in [key for key in state_dict if key.endswith(LORA_A_SUFFIX)]:
+        prefix = lora_a_key.removesuffix(LORA_A_SUFFIX)
+        lora_b_key = f"{prefix}{LORA_B_SUFFIX}"
         base_key = f"{prefix}.weight"
 
         base = state_dict[base_key]
@@ -310,9 +308,9 @@ def merge_lora_weights(
             lora_a = lora_a.redistribute(
                 placements=[Replicate() for _ in range(lora_a.device_mesh.ndim)]
             )
-        delta = torch.matmul(lora_b, lora_a)
+        delta = torch.matmul(lora_b.float(), lora_a.float())
 
-        state_dict[base_key] = base + scaling * delta
+        state_dict[base_key] = (base.float() + scaling * delta).to(dtype=base.dtype)
         del state_dict[lora_a_key]
         del state_dict[lora_b_key]
 

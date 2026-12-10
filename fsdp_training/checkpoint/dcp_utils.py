@@ -284,6 +284,29 @@ def partial_load_dcp_state_dict(
     return state_dict
 
 
+def load_dcp_entries(load_dir, metadata, fqns) -> dict:
+    """Read the given DCP FQNs (tensor or pickled byte entries).
+
+    The loader may rebuild the loaded state as nested dicts that mirror the
+    saving containers (e.g. ``{'model': {'engram_tables': {'layer_1...': t}}}``);
+    flatten it so every entry is addressable by its full DCP FQN.
+    """
+    reader = FileSystemReader(str(load_dir))
+    partial = partial_load_dcp_state_dict(extract_metadata(sorted(fqns), metadata), reader)
+
+    def _flatten(d, prefix=""):
+        out = {}
+        for k, v in d.items():
+            key = f"{prefix}{k}"
+            if isinstance(v, dict):
+                out.update(_flatten(v, key + "."))
+            else:
+                out[key] = v
+        return out
+
+    return _flatten(partial)
+
+
 def extract_metadata(
     selected_keys: List[str],
     metadata: Metadata

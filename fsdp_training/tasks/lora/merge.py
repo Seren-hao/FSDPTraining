@@ -11,9 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
 
-
-LORA_A_SUFFIX = ".lora_A.default.weight"
-LORA_B_SUFFIX = ".lora_B.default.weight"
+from fsdp_training.utils.constants import LORA_A_SUFFIX, LORA_B_SUFFIX
 
 
 def _load_safetensors(path: Path) -> Dict[str, torch.Tensor]:

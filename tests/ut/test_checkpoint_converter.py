@@ -382,3 +382,98 @@ def test_explicit_plugin_does_not_trigger_builtin_import(monkeypatch):
 def test_plugin_default_mode_still_tolerates_missing_module(capsys):
     import_plugin(["missing_test_converter_plugin"])
     assert "Import failed: missing_test_converter_plugin" in capsys.readouterr().out
+
+
+def test_lora_merge_export(tmp_path):
+    """dcp_to_hf merges LoRA adapters in FP32 into base dtype (sharded & single-file),
+    and exports the frozen base unchanged when alpha/rank are omitted."""
+    import torch.distributed.checkpoint as dcp
+    from torch.distributed.checkpoint import FileSystemWriter
+
+    import_plugin(["fsdp_training.models.qwen3_5_moe.convert"], strict=True)
+    cfg = json.dumps({"model_type": "qwen3_5_moe", "text_config": {"num_experts": 2, "mtp_num_hidden_layers": 1}})
+    embed_key = "model.language_model.embed_tokens.weight"
+    proj_prefix = "model.language_model.layers.0.self_attn.q_proj"
+    proj_key = f"{proj_prefix}.weight"
+
+    embed = torch.arange(8, dtype=torch.bfloat16).reshape(2, 4)
+    base = torch.ones(4, 4, dtype=torch.bfloat16)
+    lora_a = torch.arange(8, dtype=torch.float32).reshape(2, 4) / 10
+    lora_b = torch.arange(8, dtype=torch.float32).reshape(4, 2) / 10 - 0.5
+    merged = (base.float() + (12.5 / 8) * (lora_b @ lora_a)).to(base.dtype)
+
+    dcp_release = tmp_path / "dcp" / "release"
+    dcp.save(
+        {
+            "model": {
+                embed_key: embed,
+                proj_key: base,
+                f"{proj_prefix}.lora_A.default.weight": lora_a,
+                f"{proj_prefix}.lora_B.default.weight": lora_b,
+            }
+        },
+        storage_writer=FileSystemWriter(str(dcp_release)),
+    )
+
+    # Sharded origin: merged export + backwards-compatible plain export.
+    sharded_origin = tmp_path / "origin_sharded"
+    sharded_origin.mkdir()
+    (sharded_origin / "config.json").write_text(cfg, encoding="utf-8")
+    weight_map = write_index(
+        sharded_origin,
+        {
+            "model-00001-of-00002.safetensors": {embed_key: embed},
+            "model-00002-of-00002.safetensors": {proj_key: merged},
+        },
+    )
+    cli.dcp_to_hf(
+        "qwen3_5_moe", str(dcp_release), str(tmp_path / "out_merged"), str(sharded_origin), lora_alpha=12.5, lora_rank=8
+    )
+    assert_export(tmp_path / "out_merged", {embed_key: embed, proj_key: merged}, weight_map)
+
+    cli.dcp_to_hf("qwen3_5_moe", str(dcp_release), str(tmp_path / "out_plain"), str(sharded_origin))
+    assert_export(tmp_path / "out_plain", {embed_key: embed, proj_key: base}, weight_map)
+
+    # Single-file origin: merged value overrides frozen base and drops raw adapters.
+    single_origin = tmp_path / "origin_single"
+    single_origin.mkdir()
+    (single_origin / "config.json").write_text(cfg, encoding="utf-8")
+    save_file({embed_key: embed, proj_key: merged}, single_origin / "model.safetensors")
+    cli.dcp_to_hf(
+        "qwen3_5_moe", str(dcp_release), str(tmp_path / "out_single"), str(single_origin), lora_alpha=12.5, lora_rank=8
+    )
+    single_out = load_file(tmp_path / "out_single" / "model.safetensors")
+    assert set(single_out) == {embed_key, proj_key}
+    assert torch.equal(single_out[embed_key], embed) and torch.equal(single_out[proj_key], merged)
+
+    cli.dcp_to_hf("qwen3_5_moe", str(dcp_release), str(tmp_path / "out_single_plain"), str(single_origin))
+    single_plain = load_file(tmp_path / "out_single_plain" / "model.safetensors")
+    assert set(single_plain) == {embed_key, proj_key}
+    assert torch.equal(single_plain[embed_key], embed) and torch.equal(single_plain[proj_key], base)
+
+
+@pytest.mark.parametrize(
+    ("lora_alpha", "lora_rank", "pattern"),
+    [
+        (16, None, "must be provided together"),
+        (None, 8, "must be provided together"),
+        (16, 0, "lora_rank must be positive"),
+        (16, -8, "lora_rank must be positive"),
+        (0, 8, "lora_alpha must be a finite positive number"),
+        (-16.5, 8, "lora_alpha must be a finite positive number"),
+        (float("nan"), 8, "lora_alpha must be a finite positive number"),
+    ],
+)
+def test_lora_args_validation(lora_alpha, lora_rank, pattern):
+    """Both CLI and Python dcp_to_hf reject unpaired or non-positive LoRA args."""
+    with pytest.raises(ValueError, match=pattern):
+        cli.dcp_to_hf("qwen3_5_moe", "dcp", "out", "origin", lora_alpha=lora_alpha, lora_rank=lora_rank)
+    argv = [
+        "dcp_to_hf", "--model_id", "qwen3_5_moe", "--dcp_dir", "dcp", "--hf_dir", "out", "--origin_hf_dir", "origin"
+    ]
+    if lora_alpha is not None:
+        argv += ["--lora_alpha", str(lora_alpha)]
+    if lora_rank is not None:
+        argv += ["--lora_rank", str(lora_rank)]
+    with pytest.raises(SystemExit):
+        cli.main(argv)

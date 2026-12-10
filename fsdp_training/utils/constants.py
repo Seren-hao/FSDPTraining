@@ -17,3 +17,7 @@ HF_GATE_PROJ_SUFFIX = ".gate_proj.weight"
 HF_UP_PROJ_SUFFIX = ".up_proj.weight"
 DCP_DOWN_PROJ_SUFFIX = ".down_proj"
 DCP_GATE_UP_PROJ_SUFFIX = ".gate_up_proj"
+
+# Default PEFT LoRA adapter parameter suffixes.
+LORA_A_SUFFIX = ".lora_A.default.weight"
+LORA_B_SUFFIX = ".lora_B.default.weight"
