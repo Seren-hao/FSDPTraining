@@ -105,6 +105,10 @@ class OpReplayScopeConfig(BaseArguments):
 
 class RecomputePlanConfig(BaseArguments):
     """Configuration for recompute plan"""
+    early_stop: bool = field(
+        default=True,
+        metadata={"help": "Disable to replay complete checkpoint regions, including CP/EP collective operations."},
+    )
     apply_modules: List[str] = field(
         default_factory=list,
         metadata={"help": "Recompute targets, auto-dispatched by format: "

@@ -116,6 +116,7 @@ class FeaturesApplier:
         turbo_plan = RecomputePlanConfig(
             apply_modules=list(plan.apply_modules),
             flatten_inputs=plan.flatten_inputs,
+            early_stop=plan.early_stop,
         )
         model = recompute_modules(
             model,
