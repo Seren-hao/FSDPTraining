@@ -9,6 +9,7 @@ from fsdp_training.config.arguments.base_args import BaseArguments
 
 logger = logging.getLogger(__name__)
 
+
 class Profiler(BaseArguments):
     enable: bool = field(
         default=False,
@@ -132,10 +133,11 @@ class TrainingArguments(BaseArguments):
         default=None,
         metadata={
             "help": (
-                "Additional parameter-name keywords that should use AdamW fallback when optimizer is muon. "
-                "Built-in defaults are embedding, embed_tokens, output_layer and lm_head. "
-                "Example: ['custom_head', 'router'] also routes parameters whose names contain "
-                "custom_head or router to AdamW fallback."
+                "Complete case-insensitive substring exclusions for Muon. "
+                "An explicit list replaces defaults; [] disables keyword exclusions. "
+                "Non-2D parameters and .bias always use AdamW. "
+                "Example (YAML): muon_fallback_param_keywords: [\"router\", \"moe_gate\"] "
+                "routes matching params to AdamW; use [] to disable all keyword exclusions."
             )
         },
     )

@@ -33,12 +33,12 @@ from torch.optim import AdamW
 from torch.optim.optimizer import Optimizer
 
 from ..distributed.parallel_state import get_parallel_state
-from .muon import Muon
+from fsdp_training.utils.import_utils import require_fsdp_turbo
+from fsdp_training.log import print_rank
 from fsdp_training.optimizer.swap_optimizer import AdamWSwap
 
 
 logger = logging.getLogger(__name__)
-DEFAULT_MUON_FALLBACK_PARAM_KEYWORDS = ["embedding", "embed_tokens", "output_layer", "lm_head"]
 
 
 class MultiOptimizer(Optimizer, Stateful):
@@ -209,13 +209,9 @@ def _is_muon_eligible(
     if lower_name.endswith(".bias"):
         return False
 
-    keywords = list(DEFAULT_MUON_FALLBACK_PARAM_KEYWORDS)
-    if fallback_param_keywords:
-        if isinstance(fallback_param_keywords, str):
-            keywords.append(fallback_param_keywords)
-        else:
-            keywords.extend(fallback_param_keywords)
-
+    keywords = fallback_param_keywords or ()
+    if isinstance(keywords, str):
+        keywords = [keywords]
     return not any(keyword and keyword.lower() in lower_name for keyword in keywords)
 
 
@@ -247,6 +243,9 @@ def _mark_muon_param_groups(
         if fallback_params:
             marked_groups.append({**group_base, "params": fallback_params, "use_muon": False})
 
+    for use_muon, label in ((True, "Muon"), (False, "AdamW fallback")):
+        parameters = [p for group in marked_groups if group["use_muon"] == use_muon for p in group["params"]]
+        print_rank(logger.info, f"{label}: {len(parameters)} tensors, {sum(p.numel() for p in parameters)} global elements")
     return marked_groups
 
 
@@ -383,9 +382,11 @@ def build_optimizer(
             param_groups.append({"params": no_decay_parameters, "weight_decay": 0.0})
 
     if optimizer_type == "muon":
+        require_fsdp_turbo("optimizer_type='muon'")
+        from fsdp_turbo.optimizer import MuonAdamW
+
         param_groups = _mark_muon_param_groups(model, param_groups, muon_fallback_param_keywords)
-        logger.info(f"Muon parameter groups: {param_groups}")
-        optim = Muon(
+        optim = MuonAdamW(
             param_groups,
             lr=lr,
             weight_decay=weight_decay,
@@ -588,8 +589,11 @@ def build_ep_fsdp2_optimizer(
         foreach = not fused
         fused_ = fused
         if optimizer_type == "muon":
+            require_fsdp_turbo("optimizer_type='muon'")
+            from fsdp_turbo.optimizer import MuonAdamW
+
             groups = _mark_muon_param_groups(model, groups, muon_fallback_param_keywords)
-            return Muon(
+            return MuonAdamW(
                 groups,
                 lr=lr,
                 weight_decay=weight_decay,
