@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Sequence, Any
 import logging
 
 import torch
 from transformers import DataCollatorForLanguageModeling
+from PIL import Image
 
 from fsdp_training.data.datasets.lf.func_utils.collator import MultiModalDataCollatorForSeq2Seq
 from fsdp_training.data.datasets.lf.func_utils.convert import load_tokenizer, update_tokenizer_with_chat_template, IGNORE_INDEX
@@ -212,3 +213,82 @@ class DataCollatorForLLMPretrain:
 
     def __call__(self, *args, **kwargs):
         return self.data_collator(*args, **kwargs)
+
+
+@collator_register.register("longcat25")
+class DataCollatorForLongCat25:
+    """Pad LF samples and preserve document boundaries and image alignment for LongCat."""
+
+    def __init__(self, dataset_param, ignore_pad_token_for_loss: bool = True, **kwargs) -> None:
+        params = (
+            dataset_param
+            if isinstance(dataset_param, dict)
+            else dataset_param.to_dict()
+        )
+        self.cutoff_len = params["basic_parameters"]["cutoff_len"]
+        modules = load_tokenizer(ProcessorArguments(**params["preprocess_parameters"]))
+        self.tokenizer, self.processor = modules["tokenizer"], modules["processor"]
+        template_name = params["basic_parameters"].get("template", "longcat25")
+        self.template = get_template_and_fix_tokenizer(self.tokenizer, template_name)
+        self.data_collator = MultiModalDataCollatorForSeq2Seq(
+            tokenizer=self.tokenizer,
+            template=self.template,
+            processor=self.processor,
+            model=kwargs.get("model", None),
+            padding="max_length",
+            max_length=self.cutoff_len,
+            label_pad_token_id=IGNORE_INDEX if ignore_pad_token_for_loss else self.tokenizer.pad_token_id,
+        )
+        self.text_collator = replace(self.data_collator, text_only=True)
+
+    def __call__(self, features: list[dict]) -> dict[str, torch.Tensor]:
+        """Build fixed-length token batches, padding and independent packed documents."""
+        model_features, boundaries = [], []
+        for source in features:
+            feature = dict(source)
+            if feature.pop("videos", None) or feature.pop("audios", None):
+                raise ValueError(
+                    "LongCat LF supports original images and text, not raw video or audio."
+                )
+            length = len(feature["input_ids"])
+            if length > self.cutoff_len:
+                raise ValueError(
+                    "LongCat LF sample exceeds cutoff_len; increase cutoff_len."
+                )
+            boundary = feature.pop("cu_seqlens", [0, length])
+            if (
+                boundary[0] != 0
+                or boundary[-1] != length
+                or any(end <= start for start, end in zip(boundary[:-1], boundary[1:]))
+            ):
+                raise ValueError(
+                    "LongCat packed boundaries must cover complete, nonempty documents."
+                )
+            boundaries.append(boundary)
+            feature.pop("position_ids", None)
+            model_features.append(feature)
+        if any(feature.get("images") for feature in model_features):
+            batch = self.data_collator(model_features)
+        else:
+            # Keep dummy patches for the visual forward without extending any text row.
+            plugin = self.template.mm_plugin
+            rows = [feature["input_ids"] for feature in model_features]
+            counts = [0] * len(rows)
+            plugin.get_mm_inputs([], [], [], counts, counts, counts, rows, self.processor)
+            batch = self.text_collator(model_features)
+            batch.update(plugin._patches([Image.new("RGB", (64, 64), "white")], self.processor))
+        image_mask = batch["input_ids"].eq(self.processor.image_pad_token_id) & batch["attention_mask"].bool()
+        batch["image_token_indices"] = image_mask.flatten().nonzero(as_tuple=True)[0]
+        batch["attention_mask"].zero_()
+        batch["position_ids"] = torch.zeros_like(batch["input_ids"])
+        for row, boundary in enumerate(boundaries):
+            for segment, (start, end) in enumerate(
+                zip(boundary[:-1], boundary[1:]), start=1
+            ):
+                batch["attention_mask"][row, start:end] = segment
+                batch["position_ids"][row, start:end] = torch.arange(end - start)
+                batch["labels"][row, start] = IGNORE_INDEX
+        batch["labels"].masked_fill_(
+            image_mask, IGNORE_INDEX
+        )
+        return batch

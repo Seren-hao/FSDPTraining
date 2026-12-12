@@ -1299,6 +1299,116 @@ class MiniMaxM3VLPlugin(BasePlugin):
         return messages
 
 
+@plugin_register.register("longcat25")
+class LongCat25Plugin(BasePlugin):
+    """Expand raw image placeholders using LongCat's configured image processor."""
+
+    def _patches(self, images, processor):
+        # Let the checkpoint's image processor perform the single resize.
+        rgb = self._regularize_images(images, image_min_pixels=0, image_max_pixels=float("inf"))
+        return processor.image_processor(images=rgb["images"], return_tensors="pt")
+
+    @override
+    def process_messages(
+        self,
+        messages: list[dict[str, str]],
+        images: list["ImageInput"],
+        videos: list,
+        audios: list,
+        processor: "MMProcessor",
+    ) -> list[dict[str, str]]:
+        """Expand each image after native-resolution preprocessing; reject raw video and audio."""
+        if videos or audios:
+            raise ValueError(
+                "LongCat LF supports original images and text, not raw video or audio."
+            )
+        self._validate_input(processor, images, videos, audios)
+        self._validate_messages(messages, images, videos, audios)
+        if not images:
+            return messages
+        grids = self._patches(images, processor)["image_grid_thw"]
+        counts = iter((grids.prod(dim=-1) // processor.merge_size**2).tolist())
+        result = []
+        for message in messages:
+            content = message["content"]
+            parts = content.split(IMAGE_PLACEHOLDER)
+            content = parts[0]
+            for part in parts[1:]:
+                content += processor.image_start_token + processor.image_token * next(
+                    counts
+                )
+                content += processor.image_end_token + part
+            result.append({**message, "content": content})
+        return result
+
+    @override
+    def get_mm_inputs(
+        self,
+        images: list["ImageInput"],
+        videos: list,
+        audios: list,
+        imglens: list[int],
+        vidlens: list[int],
+        audlens: list[int],
+        batch_ids: list[list[int]],
+        processor: "MMProcessor",
+    ) -> dict[str, torch.Tensor]:
+        """Validate each unpadded token row and return image patches for the shared collator."""
+        if videos or audios:
+            raise ValueError(
+                "LongCat LF supports original images and text, not raw video or audio."
+            )
+        tokens = [torch.as_tensor(row, dtype=torch.long) for row in batch_ids]
+        start_id = processor.tokenizer.convert_tokens_to_ids(
+            processor.image_start_token
+        )
+        end_id = processor.tokenizer.convert_tokens_to_ids(processor.image_end_token)
+        if not images:
+            if any(
+                row.eq(token_id).any()
+                for row in tokens
+                for token_id in (start_id, processor.image_pad_token_id, end_id)
+            ):
+                raise ValueError("LongCat image placeholders require original images.")
+            image_processor = processor.image_processor
+            patch_width = (
+                len(image_processor.image_mean)
+                * image_processor.temporal_patch_size
+                * image_processor.patch_size**2
+            )
+            # Empty online tensors preserve visual FSDP calls on text-only ranks.
+            return {
+                "pixel_values": torch.empty((0, patch_width)),
+                "image_grid_thw": torch.empty((0, 3), dtype=torch.long),
+            }
+        inputs = self._patches(images, processor)
+        counts = inputs["image_grid_thw"].prod(dim=-1) // processor.merge_size**2
+        start = 0
+        for row, count in enumerate(imglens):
+            expected = counts[start : start + count].tolist()
+            row_tokens = tokens[row]
+            image_mask = row_tokens.eq(processor.image_pad_token_id)
+            starts = row_tokens.eq(start_id).nonzero(as_tuple=True)[0].tolist()
+            valid = (
+                len(starts) == count
+                and int(row_tokens.eq(end_id).sum()) == count
+                and int(image_mask.sum()) == sum(expected)
+                and all(
+                    position + length + 1 < row_tokens.numel()
+                    and row_tokens[position + length + 1] == end_id
+                    and image_mask[position + 1 : position + length + 1].all()
+                    for position, length in zip(starts, expected, strict=True)
+                )
+            )
+            if not valid:
+                raise ValueError(
+                    "LongCat images require complete start/placeholder/end spans matching image patches. "
+                    "Increase cutoff_len to preserve every complete image."
+                )
+            start += count
+        return dict(inputs)
+
+
 def get_mm_plugin(
         name: str,
         image_token: Optional[str] = None,

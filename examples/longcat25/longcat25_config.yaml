@@ -1,0 +1,138 @@
+# 并行策略
+parallel:
+  fully_shard_parallel_size: auto
+  fsdp_plan:
+    apply_modules:
+      - language_model.embedding
+      - language_model.tokenizer
+      - vision_model
+      - mm_projector
+      - language_model.backbone.*_layers.{*}
+      - language_model.backbone.encoder_layers.{*}.moe.experts
+      - language_model.backbone.lm_head
+    param_dtype: bf16
+    reduce_dtype: fp32
+    num_to_forward_prefetch: 1
+    num_to_backward_prefetch: 1
+  ulysses_parallel_size: 1
+  expert_parallel_size: 4
+  ep_plan:
+    apply_modules:
+      - language_model.backbone.encoder_layers.{*}.moe.experts
+    dispatcher: all2all
+    fixed_router: false
+    use_fused_ops: true
+  expert_fully_shard_parallel_size: 2
+  vocab_parallel_size: 8
+  vp_plan:
+    apply_modules:
+      - language_model.tokenizer.ngram_embedding
+    host_by_cpu: false
+
+# 数据相关配置
+data:
+  dataset_param:
+    dataset_type: lf
+    attr:
+      images: images
+      messages: conversations
+      formatting: sharegpt
+
+    preprocess_parameters:
+      model_name_or_path: &HF_MODEL_LOAD_PATH ./LongCat-2.5
+      use_fast_tokenizer: true
+
+    basic_parameters:
+      cutoff_len: 8192
+      template: longcat25
+      dataset_dir: data
+      dataset: null
+      preprocess_on_fly: false
+      stage: sft
+      packing: true
+
+  # 数据加载
+  dataloader_param:
+    pin_memory: true
+    shuffle: true
+    dataloader_mode: sampler
+    drop_last: true
+    sampler_type: SeedRandomBatchSampler
+    num_workers: 2
+    collate_param:
+      collator_id: longcat25
+    enable_preload: true
+    infinite_sampler: true
+
+# 模型配置
+model:
+  model_id: longcat25
+  model_name_or_path: *HF_MODEL_LOAD_PATH
+  attn_implementation: eager
+  dtype: fp32
+
+# 优化特性配置
+features:
+  loss_cfg:
+    loss_type: raw
+  recompute: true
+  recompute_plan:
+    apply_modules:
+      - language_model.backbone.*_layers.{*}
+
+# 训练配置
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lr: 1.0e-05
+  weight_decay: 0.0
+  train_iters: 100
+  clip_grad: 1.0
+  init_model_with_meta_device: true
+  optimizer: adamw
+  adam_fused: false
+  save_interval: 10000
+  no_load_optim: true   # Do not load optimizer state; load by default.
+  no_load_rng: true     # Do not load RNG state; load by default.
+  no_save_optim: true   # Do not save optimizer state; save by default.
+  no_save_rng: true     # Do not save RNG state; save by default.
+  # load: ./ckpt/hf_path/LongCat25  # 根据load_format替换为hf权重或转换后的dcp权重路径
+  load_format: auto     # 可配置hf或dcp，置为auto时会根据文件格式自动判断，当加载hf权重时需将no_load_optim和no_load_rng置为true
+  # save: ./save_path
+  save_format: dcp      # 可配置hf或dcp，当保存为hf权重时需将no_save_optim和no_save_rng置为true
+  use_deter_comp: false
+  plugin:
+    - fsdp_training/models/longcat25
+    - fsdp_training/data/datasets/lf
+  log_interval: 1
+  manual_gc_interval: 40
+  clip_grad_foreach: false
+  allow_hf32: false
+
+# 工具配置
+tools:
+  profile:
+    enable: false
+    profile_type: static
+    ranks: [0]
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: false
+      with_cpu: true
+      save_path: ./profiling
+      start_step: 10
+      end_step: 11
+      data_simplification: false
+      aic_metrics_type: PipeUtilization
+  memory_profile:
+      enable: false
+      start_step: 1
+      end_step: 2
+      save_path: ./memory_snapshot
+      dump_ranks: [0]
+      stacks: all
+      max_entries: null
+      mem_info: false

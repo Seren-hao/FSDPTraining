@@ -21,6 +21,8 @@ from fsdp_training.data.datasets.lf.func_utils.template import (
     RegisterParams,
     _register_template,
 )
+from fsdp_training.data.datasets.lf.registery.helpers import LongCatTemplate
+
 
 _register_template(
     name="qwen2vl",
@@ -356,6 +358,23 @@ _register_template(
     ),
     mm_plugin=get_mm_plugin(name="glm4.1v", image_token="<|image|>", video_token="<|video|>"),
     template_class=ReasoningTemplate
+)
+
+
+_register_template(
+    name="longcat25",
+    params=RegisterParams(
+        format_user=StringFormatter(slots=[
+            "<longcat_user>{{content}} /think_off "
+            "<longcat_assistant><longcat_think>\n\n</longcat_think>\n"
+        ]),
+        format_assistant=StringFormatter(slots=["{{content}}</longcat_s>"]),
+        format_system=StringFormatter(slots=["<longcat_system>{{content}}"]),
+        enable_thinking=False,
+        thought_words=("<longcat_think>", "</longcat_think>"),
+    ),
+    mm_plugin=get_mm_plugin(name="longcat25", image_token="<longcat_img_pad>"),
+    template_class=LongCatTemplate,
 )
 
 
