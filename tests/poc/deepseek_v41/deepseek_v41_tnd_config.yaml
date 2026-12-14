@@ -91,7 +91,7 @@ model:
   use_fused_mhc: false
   use_triton_inplace_rope: false
   use_fused_vision_flash_attn: false
-  use_fused_clipped_swiglu: false
+  ops_clipped_swiglu: eager
   use_fused_engram: false
 
 # ---------- Features ----------

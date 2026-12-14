@@ -92,7 +92,7 @@ model:
   ops_partial_rope: eager
   ops_mhc_pre_sinkhorn_premix: ascendc
   ops_mhc_post: ascendc
-  use_fused_clipped_swiglu: true
+  ops_clipped_swiglu: ascendc
   ops_engram_gate: pypto
   neat_packing: true
   tnd_exchange_style: halo_prefix

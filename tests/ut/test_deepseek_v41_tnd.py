@@ -24,7 +24,8 @@ class Processor:
 
 @pytest.mark.parametrize("layout", ["BSND", "TND"])
 @pytest.mark.parametrize("shared_expert_overlap", [False, True])
-def test_tnd_long_sequence_model_config_override(monkeypatch, layout, shared_expert_overlap):
+@pytest.mark.parametrize("clipped_backend", ["eager", "ascendc", None])
+def test_tnd_long_sequence_model_config_override(monkeypatch, layout, shared_expert_overlap, clipped_backend):
     from fsdp_training.models.deepseek_v41 import modeling_deepseekv41 as modeling
     from fsdp_training.params.model_args import ModelArguments
 
@@ -45,13 +46,17 @@ def test_tnd_long_sequence_model_config_override(monkeypatch, layout, shared_exp
         model_name_or_path="unused",
         neat_packing=layout == "TND",
         ops_sparse_flash_mla="ascendc",
+        ops_clipped_swiglu=clipped_backend,
         ops_inplace_rope="eager",
         enable_shared_expert_overlap=shared_expert_overlap,
         enable_long_sequence_chunking=True,
         long_sequence_chunking_plan={"index_query_tile": 16, "attention_query_tile": 8},
     )
     modeling.deepseek_v41ForConditionalGeneration._build(ModelArguments(**options), materialize=False)
-    assert received[0]["ops"] == {"sparse_flash_mla": "ascendc", "inplace_rope": "eager"}
+    assert received[0]["ops"] == {
+        "sparse_flash_mla": "ascendc", "inplace_rope": "eager", "clipped_swiglu": clipped_backend,
+    }
+    assert "use_fused_clipped_swiglu" not in received[0]
     assert received[0]["context_parallel"] is (layout == "TND")
     assert received[0]["model_args"].enable_long_sequence_chunking is True
     assert received[0]["model_args"].enable_shared_expert_overlap is shared_expert_overlap
@@ -89,7 +94,7 @@ def test_collation_model_hook_chunk_loss_and_recompute(monkeypatch, tmp_path, pa
         q_lora_rank=4, o_groups=1, o_lora_rank=4, window_size=4,
         compress_ratios=(2, 2), kv_source_layers=(0,), index_source_layers=(0,),
         index_n_heads=1, index_head_dim=4, index_topk=2,
-        n_routed_experts=2, n_activated_experts=1, norm_eps=1e-6,
+        n_routed_experts=2, n_activated_experts=1, norm_eps=1e-6, swiglu_limit=10.0,
         vision_n_layers=1 if with_images else 0, vision_dim=8, vision_n_heads=2,
         vision_inter_dim=8, vision_patch_size=4, vision_downsample_ratio=1, vision_max_n_token=16,
     )
@@ -328,9 +333,12 @@ def test_target_configuration_parses(monkeypatch, filename, world_size, layout):
         assert model.model_args.ops["quant_lightning_indexer_v2"] == "ascendc"
         assert model.model_args.ops["quant_sparse_lightning_indexer"] == "ascendc"
         assert model.model_args.ops["engram_gate"] == "pypto"
+        assert model.model_args.ops["clipped_swiglu"] == "ascendc"
+        assert not hasattr(model.model_args, "use_fused_clipped_swiglu")
         assert config.model.to_dict() == original_config
     assert (repo_root / config.model.config_path).is_file()
     assert config.model.ops_sparse_flash_mla == "ascendc"
+    assert config.model.ops_clipped_swiglu == "ascendc"
     assert config.model.ops_mhc_pre_sinkhorn_premix == "ascendc"
     assert config.model.ops_mhc_post == "ascendc"
     assert not hasattr(config.model, "ops")

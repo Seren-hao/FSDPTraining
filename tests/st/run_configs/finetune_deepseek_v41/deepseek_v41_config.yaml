@@ -57,6 +57,7 @@ model:
   engram_gate_impl: eager
 
   ops_sparse_flash_mla: eager
+  ops_clipped_swiglu: eager
   ops_lightning_indexer_v2: eager
   ops_sparse_lightning_indexer: eager
   ops_compressor: eager

@@ -17,6 +17,8 @@ BF16配置关闭量化，使用相同的模型架构、MBS1/GA4和2000步训练�
 
 SparseFlashMla与Compressor通过`model.ops_sparse_flash_mla: ascendc`和`model.ops_compressor: ascendc`选择融合后端。
 
+Clipped SwiGLU同样通过`model.ops_clipped_swiglu: ascendc`选择融合后端，设为`eager`使用算子内的PyTorch参考实现。
+
 ## 目录
 
 - [环境安装](#环境安装)

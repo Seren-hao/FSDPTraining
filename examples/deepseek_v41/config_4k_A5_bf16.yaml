@@ -68,7 +68,7 @@ model:
   engram_storage_backend: host_offload
   enable_engram: true
   enable_shared_expert_overlap: true
-  use_fused_clipped_swiglu: true
+  ops_clipped_swiglu: ascendc
   engram_gate_impl: pypto
   use_tnd_vision_flash_attn: true
   ops_sparse_flash_mla: ascendc

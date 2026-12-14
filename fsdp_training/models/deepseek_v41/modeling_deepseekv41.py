@@ -130,7 +130,6 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
             tokenizer=tokenizer,
             engram_storage_backend=getattr(config, "engram_storage_backend", "host_offload"),
             ops=ops,
-            use_fused_clipped_swiglu=getattr(config, "use_fused_clipped_swiglu", False),
             use_tnd_vision_flash_attn=getattr(config, "use_tnd_vision_flash_attn", False),
             head_compute_dtype=getattr(config, "head_compute_dtype", "fp32"),
             context_parallel=context_parallel,
