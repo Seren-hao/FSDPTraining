@@ -165,6 +165,82 @@ def split_moe_expert_weights(
     return result
 
 
+def _validate_stacked_expert_keys(hf_keys: Tuple[str, ...]) -> None:
+    if len(hf_keys) not in (1, 2) or len(set(hf_keys)) != len(hf_keys):
+        raise ValueError("Provide one down key or an ordered pair of distinct gate and up keys.")
+
+
+def _validate_expert_shape(key: str, tensor: torch.Tensor, expected_shape: Tuple[int, ...]) -> None:
+    actual_shape = tuple(tensor.shape)
+    if actual_shape != expected_shape:
+        raise ValueError(
+            f"MoE checkpoint shape mismatch for {key}: got {actual_shape}, expected {expected_shape}"
+        )
+
+
+def merge_stacked_moe_expert_weights(
+    key: str,
+    tensor: torch.Tensor,
+    *,
+    hf_keys: Tuple[str, ...],
+    dcp_key: str,
+    stacked_shape: Tuple[int, int, int],
+    buffered_weights: Dict[str, torch.Tensor],
+) -> Optional[Tuple[str, torch.Tensor]]:
+    """Convert a layer-wide HF projection bank to training NK layout.
+
+    The caller supplies one down key or a (gate, up) pair for the layer and
+    the expected (experts, out_features, in_features) shape of each HF bank.
+    Accept that shape or its packed (experts * out_features, in_features)
+    form. For a pair, wait until both validated banks arrive, then emit the
+    fused tensor and remove both entries from the caller's buffer.
+    """
+    _validate_stacked_expert_keys(hf_keys)
+    if key not in hf_keys:
+        raise ValueError(f"Unexpected HF expert weight {key} for group {hf_keys}.")
+
+    experts, out_features, in_features = stacked_shape
+    if tensor.ndim == 2:
+        _validate_expert_shape(key, tensor, (experts * out_features, in_features))
+        tensor = tensor.reshape(stacked_shape)
+    else:
+        _validate_expert_shape(key, tensor, stacked_shape)
+
+    if len(hf_keys) == 1:
+        return dcp_key, tensor
+
+    gate_key, up_key = hf_keys
+    buffered_weights[key] = tensor
+    if gate_key not in buffered_weights or up_key not in buffered_weights:
+        return None
+    merged = torch.cat((buffered_weights[gate_key], buffered_weights[up_key]), dim=1)
+    del buffered_weights[gate_key], buffered_weights[up_key]
+    return dcp_key, merged
+
+
+def split_stacked_moe_expert_weights(
+    key: str,
+    tensor: torch.Tensor,
+    *,
+    hf_keys: Tuple[str, ...],
+    stacked_shape: Tuple[int, int, int],
+) -> Dict[str, torch.Tensor]:
+    """Return layer-wide HF banks in stacked form with their requested keys."""
+    _validate_stacked_expert_keys(hf_keys)
+    experts, out_features, in_features = stacked_shape
+    if len(hf_keys) == 1:
+        _validate_expert_shape(key, tensor, stacked_shape)
+        return {hf_keys[0]: tensor}
+
+    _validate_expert_shape(key, tensor, (experts, 2 * out_features, in_features))
+    gate, up = tensor.chunk(2, dim=1)
+    # These chunks may be written together in one safetensors shard.
+    return {
+        hf_keys[0]: gate.clone(memory_format=torch.contiguous_format),
+        hf_keys[1]: up.clone(memory_format=torch.contiguous_format),
+    }
+
+
 def build_weight_transform(model_id: str, hf_dir: str) -> Optional["WeightTransformPipeline"]:
     transform_cls = ckpt_register.get(model_id)
     return transform_cls(hf_dir=hf_dir) if transform_cls is not None else None

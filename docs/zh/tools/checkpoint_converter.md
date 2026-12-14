@@ -27,6 +27,21 @@ Hugging Face safetensors 与 DCP checkpoint 的双向转换。
 例如 `--plugin my_package.weight_converter`。已注册的转换器优先使用。
 建议指定具体模块；指定整个包会递归导入包内模块。
 
+### MoE 专家权重合并与拆分
+
+模型转换器提供 HF 权重键和 DCP 目标键。以下两种布局共用在线 HF 加载和离线转换入口。
+`E` 为专家数，`I` 为专家中间维度，`H` 为隐藏维度。
+
+| HF 存储方式 | 公共接口 | 转换规则 |
+|---|---|---|
+| 按专家保存，每个专家各有一个 `[I,H]` 的 gate 和 up，如 Qwen3.5 MoE 的 MTP 层 | `merge_moe_expert_weights()` / `split_moe_expert_weights()` | 模型按专家顺序提供交替排列的 gate/up 键。公共函数等齐整组权重，逐专家拼接和堆叠。默认转置后得到 `[E,H,2I]`，`transpose=False` 时得到 `[E,2I,H]`。 |
+| 按层保存，所有专家共用一个 gate 键和一个 up 键，如 Step5 | `merge_stacked_moe_expert_weights()` / `split_stacked_moe_expert_weights()` | 模型提供有序的 gate/up 键、DCP 目标键和每个 HF 张量的预期形状 `[E,I,H]`。公共函数校验每次传入的权重，将二维 packed `[E×I,H]` 还原成三维，等两份权重到齐后合并成 `[E,2I,H]`。导出时按原键分别写为两份 `[E,I,H]` 张量。 |
+
+整层接口也接受单个 down 键。模型提供预期形状 `[E,H,I]` 后，导入可接受
+`[E×H,I]` 或 `[E,H,I]`，导出使用三维布局。gate/up 跨分片时，转换器把同一个
+`_buffered` 前缀属性中的字典传给合并函数。未等齐时返回 `None`，合并成功后清理对应的键。
+同类模型可在自己的 `convert.py` 中提供键名和维度，复用这些接口。
+
 ### HF 转 DCP
 
 ```bash
