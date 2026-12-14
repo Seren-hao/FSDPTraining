@@ -10,6 +10,7 @@ from fsdp_training.distributed.parallel_state import get_parallel_state
 from fsdp_training.utils.utils import move_to_device, get_time, configure_hsdp_gradient_sync, tensor_to_dtensor
 from fsdp_training.data.data_utils.utils import build_iterations
 from fsdp_training.optimizer.clip_grad_norm import clip_grad_norm
+from fsdp_training.optimizer.optimizer import init_adamw_swap_prefetch
 from fsdp_training.utils.token_counter import TokenCounter
 from fsdp_training.log.metrics import metrics
 from fsdp_training.loss.loss_func import build_loss_func
@@ -71,6 +72,7 @@ class TrainEngine:
 
         # Token counter for TensorBoard token statistics (no-op unless enabled).
         self.token_counter = TokenCounter()
+        init_adamw_swap_prefetch(model, optimizer, args, lambda: getattr(self, "_is_last_micro_step", True))
 
         # Load checkpoint if specified
         if args.training.load:
@@ -204,9 +206,9 @@ class TrainEngine:
             self.set_loss_func(batch_data)
 
             # Determine if this is the last step of gradient accumulation
+            self._is_last_micro_step = step == args.training.gradient_accumulation_steps - 1
             if ps.fully_shard_parallel_size > 1 or args.training.init_model_with_meta_device:
-                is_last_step = step == args.training.gradient_accumulation_steps - 1
-                configure_hsdp_gradient_sync(self.model, is_last_step)
+                configure_hsdp_gradient_sync(self.model, self._is_last_micro_step)
 
             # forward step
             output = self.model(**batch_data, use_cache=False)

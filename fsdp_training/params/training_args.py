@@ -112,6 +112,61 @@ class TrainingArguments(BaseArguments):
             )
         },
     )
+    optimizer_state_keys: Optional[List[str]] = field(
+        default=None,
+        metadata={
+            "help": (
+                "State keys to swap with adamw_swap when cpu_offload is disabled. "
+                "Must include both exp_avg and exp_avg_sq. "
+                "None uses the AdamWSwap internal default (exp_avg, exp_avg_sq, max_exp_avg_sq)."
+            )
+        },
+    )
+    prefetch_states_at_backward: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": (
+                "First module matching this pattern triggers adamw_swap prefetch during the final "
+                "micro-batch's backward. None disables prefetch. Ignored with cpu_offload."
+            )
+        },
+    )
+    swap_chunk_numel: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Maximum elements per adamw_swap host-to-device batch when cpu_offload is disabled. "
+                "None uses the AdamWSwap internal default (4M numel)."
+            )
+        },
+    )
+    resident_states_ratio: Optional[float] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Fraction of adamw_swap parameter elements whose states stay on device, smallest "
+                "parameters first. None uses the disabled default. Ignored with cpu_offload."
+            )
+        },
+    )
+    swap_prefetch_budget_ratio: Optional[float] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Fraction of free device memory available for adamw_swap backward prefetch. "
+                "None uses the optimizer default (0.7). Ignored with cpu_offload."
+            )
+        },
+    )
+    swap_prefetch_batches: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Number of ordered batches for adamw_swap backward prefetch. "
+                "None uses the optimizer default (8). Ignored with cpu_offload."
+            )
+        },
+    )
     matched_adamw_rms: float = field(
         default=0.2,
         metadata={
@@ -356,6 +411,35 @@ class TrainingArguments(BaseArguments):
 
         if self.mem_fraction_static <= 0.0 or self.mem_fraction_static > 1.0:
             raise ValueError(f"mem_fraction_static must be in (0, 1], got {self.mem_fraction_static}.")
+
+        # Swap-optimizer (adamw_swap) specific validations; None fields fall back
+        # to the AdamWSwap internal defaults.
+        state_keys = self.optimizer_state_keys
+        if state_keys is not None and (
+            not state_keys or any(not isinstance(key, str) or not key.strip() for key in state_keys)
+        ):
+            raise ValueError("optimizer_state_keys must be a non-empty list of non-empty strings when provided.")
+        if state_keys is not None and not {"exp_avg", "exp_avg_sq"}.issubset(state_keys):
+            raise ValueError("optimizer_state_keys must include both exp_avg and exp_avg_sq.")
+        chunk_numel = self.swap_chunk_numel
+        if chunk_numel is not None and (isinstance(chunk_numel, bool) or not isinstance(chunk_numel, int) or chunk_numel <= 0):
+            raise ValueError("swap_chunk_numel must be a positive integer when provided.")
+        pattern = self.prefetch_states_at_backward
+        if pattern is not None and (not isinstance(pattern, str) or not pattern.strip()):
+            raise ValueError("prefetch_states_at_backward must be a non-empty string when provided.")
+        ratio = self.resident_states_ratio
+        if ratio is not None and (
+            isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0.0 <= ratio <= 1.0
+        ):
+            raise ValueError("resident_states_ratio must be a number within [0.0, 1.0] when provided.")
+        ratio = self.swap_prefetch_budget_ratio
+        if ratio is not None and (
+            isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0.0 < ratio <= 1.0
+        ):
+            raise ValueError("swap_prefetch_budget_ratio must be a number within (0.0, 1.0] when provided.")
+        batches = self.swap_prefetch_batches
+        if batches is not None and (isinstance(batches, bool) or not isinstance(batches, int) or batches <= 0):
+            raise ValueError("swap_prefetch_batches must be a positive integer when provided.")
 
         if self.manual_gc_interval < 0:
             raise ValueError(f"`manual_gc_interval` must be a non-negative integer, got {self.manual_gc_interval}.")

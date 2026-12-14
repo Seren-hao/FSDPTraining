@@ -373,6 +373,26 @@ class Trainer:
     def get_optimizer(self):
         """Build optimizer for the model."""
         args = self.args
+        swap_options = None
+        if args.training.optimizer == "adamw_swap":
+            if args.parallel.fsdp_plan.cpu_offload:
+                # CPU-offloaded parameters and gradients use AdamWSwap's step-time transfer path.
+                print_rank(
+                    logger.warning,
+                    "optimizer=adamw_swap with cpu_offload=true currently skips backward state prefetch "
+                    "(prefetch_states_at_backward) and ignores overrides for optimizer_state_keys, swap_chunk_numel, "
+                    "resident_states_ratio, swap_prefetch_budget_ratio, and swap_prefetch_batches. "
+                    "AdamWSwap still swaps optimizer states during step().",
+                    once=True,
+                )
+            else:
+                swap_options = {
+                    "state_keys": args.training.optimizer_state_keys,
+                    "chunk_numel": args.training.swap_chunk_numel,
+                    "resident_states_ratio": args.training.resident_states_ratio,
+                    "prefetch_budget_ratio": args.training.swap_prefetch_budget_ratio,
+                    "prefetch_batches": args.training.swap_prefetch_batches,
+                }
         optimizer = build_optimizer(
             model=self.model,
             lr=args.training.lr,
@@ -387,6 +407,7 @@ class Trainer:
             muon_fallback_param_keywords=args.training.muon_fallback_param_keywords,
             lr_scaling_plan=args.training.lr_scaling_plan,
             mem_fraction_static=args.training.mem_fraction_static,
+            swap_options=swap_options,
         )
         return optimizer
 

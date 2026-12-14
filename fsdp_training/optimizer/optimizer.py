@@ -16,7 +16,7 @@
 # limitations under the License.
 
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from collections import ChainMap
 import logging
 
@@ -35,7 +35,6 @@ from torch.optim.optimizer import Optimizer
 from ..distributed.parallel_state import get_parallel_state
 from fsdp_training.utils.import_utils import require_fsdp_turbo
 from fsdp_training.log import print_rank
-from fsdp_training.optimizer.swap_optimizer import AdamWSwap
 
 
 logger = logging.getLogger(__name__)
@@ -269,6 +268,41 @@ def get_parameter_names(model, forbidden_layer_types, forbidden_param_names):
     return result
 
 
+def init_adamw_swap_prefetch(model, optimizer, args, is_last_micro_step):
+    """Replace or clear the model's backward prefetch hook when building a training engine."""
+    old_hook = getattr(model, "_adamw_swap_prefetch_hook", None)
+    if old_hook is not None:
+        old_hook.remove()
+        model._adamw_swap_prefetch_hook = None
+
+    if args.training.optimizer != "adamw_swap" or args.parallel.fsdp_plan.cpu_offload:
+        return
+    pattern = args.training.prefetch_states_at_backward
+    if not pattern:
+        return
+    require_fsdp_turbo("prefetch_states_at_backward")
+    from fsdp_turbo.memory.swap_optimizer import register_optimizer_state_prefetch
+
+    def members(opt):
+        if isinstance(opt, MultiOptimizer):
+            for child in opt.optimizers_dict.values():
+                yield from members(child)
+        else:
+            yield opt
+
+    model._adamw_swap_prefetch_hook = register_optimizer_state_prefetch(
+        model, members(optimizer), pattern, is_last_micro_step
+    )
+
+
+def _build_adamw_swap(groups, lr, betas, eps, weight_decay, mem_fraction_static, swap_options):
+    require_fsdp_turbo("optimizer='adamw_swap'")
+    from fsdp_turbo.memory.swap_optimizer import AdamWSwap
+
+    options = {key: value for key, value in (swap_options or {}).items() if value is not None}
+    return AdamWSwap(groups, lr, betas, eps, weight_decay, mem_fraction_static=mem_fraction_static, **options)
+
+
 def build_optimizer(
     model: "nn.Module",
     lr: float = 1e-3,
@@ -286,6 +320,7 @@ def build_optimizer(
     muon_fallback_param_keywords: Optional[List[str]] = None,
     lr_scaling_plan: Optional[List] = None,
     mem_fraction_static: float = 0.8,
+    swap_options: Optional[Dict[str, Any]] = None,
 ) -> "torch.optim.Optimizer":
     tables = [
         module
@@ -351,6 +386,7 @@ def build_optimizer(
             ns_steps=ns_steps,
             muon_fallback_param_keywords=muon_fallback_param_keywords,
             mem_fraction_static=mem_fraction_static,
+            swap_options=swap_options,
         )
         if tables:
             return _wrap_host_engram_optimizer(model, tables, optimizer, lr, betas, eps)
@@ -401,14 +437,7 @@ def build_optimizer(
         fused = fused
         optim = AdamW(param_groups, lr, betas, eps, weight_decay, fused=fused, foreach=foreach)
     elif optimizer_type == "adamw_swap":
-        optim = AdamWSwap(
-            param_groups,
-            lr=lr,
-            betas=betas,
-            eps=eps,
-            weight_decay=weight_decay,
-            mem_fraction_static=mem_fraction_static,
-        )
+        optim = _build_adamw_swap(param_groups, lr, betas, eps, weight_decay, mem_fraction_static, swap_options)
     else:
         raise ValueError("Only adamw, adamw_swap and muon are supported as optimizers.")
 
@@ -500,6 +529,7 @@ def build_ep_fsdp2_optimizer(
     ns_steps: int = 5,
     muon_fallback_param_keywords: Optional[List[str]] = None,
     mem_fraction_static: float = 0.8,
+    swap_options: Optional[Dict[str, Any]] = None,
 ):
     """
     Build a MultiOptimizer instance when model is parallelized with EP+FSDP2
@@ -606,14 +636,7 @@ def build_ep_fsdp2_optimizer(
         elif optimizer_type == "adamw":
             return AdamW(groups, lr, betas, eps, weight_decay, fused=fused_, foreach=foreach)
         elif optimizer_type == "adamw_swap":
-            return AdamWSwap(
-                groups,
-                lr=lr,
-                betas=betas,
-                eps=eps,
-                weight_decay=weight_decay,
-                mem_fraction_static=mem_fraction_static,
-            )
+            return _build_adamw_swap(groups, lr, betas, eps, weight_decay, mem_fraction_static, swap_options)
         else:
             raise ValueError("Only adamw, adamw_swap and muon are supported as optimizers.")
 
