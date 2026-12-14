@@ -8,6 +8,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from fsdp_training.checkpoint import engram_utils
 from fsdp_training.checkpoint import offline_converter as cli
 from fsdp_training.checkpoint import offline_utils as utils
 from fsdp_training.utils.constants import LATEST_TXT
@@ -77,6 +78,16 @@ def assert_export(directory, expected, weight_map):
         assert torch.equal(actual[key], tensor), key
     assert index["metadata"]["total_size"] == sum(t.numel() * t.element_size() for t in actual.values())
     assert (directory / "config.json").is_file()
+
+
+def assert_output_keys_match_conversion(transform, cases):
+    """The online HF export plans the DCP->HF routing with
+    ``dcp_to_hf_output_keys`` and converts lazily per shard, so the plan must
+    agree with the actual conversion output keys for every input."""
+    for key, tensor in cases.items():
+        planned = transform.dcp_to_hf_output_keys(key, tensor)
+        converted = transform.dcp_to_hf(key, tensor)
+        assert sorted(planned) == sorted(converted.keys()), key
 
 
 @pytest.mark.parametrize("num_workers", [0, 2])
@@ -477,3 +488,256 @@ def test_lora_args_validation(lora_alpha, lora_rank, pattern):
         argv += ["--lora_rank", str(lora_rank)]
     with pytest.raises(SystemExit):
         cli.main(argv)
+
+
+@pytest.fixture
+def dsv41_hf_checkpoint(tmp_path):
+    # Python API callers explicitly register converters; only the CLI auto-loads.
+    import_plugin(["fsdp_training.models.deepseek_v41.convert"], strict=True)
+    directory = tmp_path / "dsv41_origin"
+    directory.mkdir()
+    config = {
+        "model_type": "deepseek_v41",
+        "architectures": ["DeepseekV41ForCausalLM"],
+        "text_config": {"n_routed_experts": 2},
+        "vision_config": {"patch_size": 4},
+    }
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    experts, intermediate, hidden = 2, 3, 4
+    weights = {
+        "embed.weight": torch.arange(24, dtype=torch.float32).reshape(6, hidden),
+        "layers.0.attn.wq_a.weight": torch.arange(16, dtype=torch.float32).reshape(4, 4),
+        "vision.patch_embed.proj.weight": torch.arange(96, dtype=torch.float32).reshape(2, 3, 4, 4),
+    }
+    offsets = {"w1": 100, "w3": 200, "w2": 300}
+    shapes = {"w1": (intermediate, hidden), "w3": (intermediate, hidden), "w2": (hidden, intermediate)}
+    for expert in range(experts):
+        for projection, shape in shapes.items():
+            weights[f"layers.0.ffn.experts.{expert}.{projection}.weight"] = (
+                torch.arange(12, dtype=torch.float32).reshape(shape) + offsets[projection] + expert
+            )
+    ignorable = {
+        "layers.0.attn.wq_a.scale": torch.ones(4),
+        "layers.0.ffn.experts.0.w1.scale": torch.ones(3),
+        "mtp.0.norm.weight": torch.ones(4),
+        "layers.0.engram.embed.weight": torch.ones(2, 4),
+    }
+    weight_map = write_index(directory, {"model-00001-of-00001.safetensors": {**weights, **ignorable}})
+    return directory, weights, weight_map
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_dsv41_round_trip_and_packed_layout(dsv41_hf_checkpoint, tmp_path, num_workers):
+    """HF experts pack into gate_up_proj/down_proj, ignorable keys are skipped,
+    and regular weights round-trip bit-exactly."""
+    from fsdp_training.checkpoint.dcp_utils import load_metadata
+    from torch.distributed.checkpoint import FileSystemReader
+
+    origin, weights, weight_map = dsv41_hf_checkpoint
+    dcp = tmp_path / "dcp"
+    cli.hf_to_dcp("deepseek_v41", str(origin), str(dcp), num_workers=num_workers)
+
+    stored = set(load_metadata(FileSystemReader(str(dcp / "release"))).state_dict_metadata)
+    assert "model.model.layers.0.ffn.experts.gate_up_proj" in stored
+    assert "model.model.layers.0.ffn.experts.down_proj" in stored
+    assert not any(".scale" in key or key.startswith("model.model.mtp") for key in stored)
+
+    output = tmp_path / "export"
+    cli.dcp_to_hf("deepseek_v41", str(dcp), str(output), str(origin), num_workers=num_workers)
+    assert_export(output, weights, weight_map)
+
+
+def test_dsv41_flattened_patch_embed_round_trip(tmp_path):
+    """2D flattened patch_embed origins must round-trip unchanged."""
+    import_plugin(["fsdp_training.models.deepseek_v41.convert"], strict=True)
+    directory = tmp_path / "dsv41_flat"
+    directory.mkdir()
+    config = {
+        "model_type": "deepseek_v41",
+        "text_config": {"n_routed_experts": 1},
+        "vision_config": {"patch_size": 4},
+    }
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    weights = {
+        "vision.patch_embed.proj.weight": torch.arange(96, dtype=torch.float32).reshape(2, 48),
+        "layers.0.ffn.experts.0.w1.weight": torch.ones(3, 4),
+        "layers.0.ffn.experts.0.w2.weight": torch.ones(4, 3),
+        "layers.0.ffn.experts.0.w3.weight": torch.ones(3, 4),
+    }
+    weight_map = write_index(directory, {"model-00001-of-00001.safetensors": weights})
+    dcp = tmp_path / "dcp"
+    cli.hf_to_dcp("deepseek_v41", str(directory), str(dcp))
+    output = tmp_path / "export"
+    cli.dcp_to_hf("deepseek_v41", str(dcp), str(output), str(directory))
+    assert_export(output, weights, weight_map)
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_dsv41_engram_export(tmp_path, indexed):
+    """Host Engram DCP shards rebuild into layers.N.engram.embed.weight with
+    alignment rows trimmed for both indexed and single-file origins."""
+    import torch.distributed.checkpoint as dcp
+    from torch.distributed.checkpoint import FileSystemWriter
+
+    import_plugin(["fsdp_training.models.deepseek_v41.convert"], strict=True)
+    directory = tmp_path / "dsv41_engram_origin"
+    directory.mkdir()
+    config = {"model_type": "deepseek_v41", "text_config": {"n_routed_experts": 1}}
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    shard0 = torch.arange(32, dtype=torch.bfloat16).reshape(4, 8)
+    shard1 = torch.arange(32, dtype=torch.bfloat16).reshape(4, 8) + 100
+    logical_rows = 7  # physical 8 rows -> one alignment row is trimmed
+    meta = {
+        "logical_num_embeddings": logical_rows,
+        "physical_num_embeddings": 8,
+        "embedding_dim": 8,
+        "hash_fingerprint": "",
+    }
+    embed = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+    wkv = torch.arange(16, dtype=torch.float32).reshape(2, 8)
+    dcp_dir = tmp_path / "dcp"
+    dcp.save(
+        {
+            "model": {
+                "model.embed.weight": embed,
+                "model.layers.2.engram.wkv.weight": wkv,
+                "model.engram_tables.layer_2.ep_shard_00000_of_00002": shard0,
+                "model.engram_tables.layer_2.ep_shard_00001_of_00002": shard1,
+                "model.engram_metadata.layer_2.ep_shard_00000_of_00002": meta,
+                "model.engram_metadata.layer_2.ep_shard_00001_of_00002": meta,
+            }
+        },
+        storage_writer=FileSystemWriter(str(dcp_dir / "release")),
+    )
+    weights = {
+        "embed.weight": embed,
+        "layers.2.engram.wkv.weight": wkv,
+        "layers.2.engram.embed.weight": torch.cat([shard0, shard1], dim=0)[:logical_rows],
+    }
+    output = tmp_path / "export"
+    if indexed:
+        ignorable = {"layers.2.engram.embed.scale": torch.ones(1, dtype=torch.bfloat16)}
+        weight_map = write_index(directory, {"model-00001-of-00001.safetensors": {**weights, **ignorable}})
+        cli.dcp_to_hf("deepseek_v41", str(dcp_dir / "release"), str(output), str(directory))
+        assert_export(output, weights, weight_map)
+    else:
+        save_file(weights, directory / "model.safetensors")
+        cli.dcp_to_hf("deepseek_v41", str(dcp_dir / "release"), str(output), str(directory))
+        actual = load_file(output / "model.safetensors")
+        assert set(actual) == set(weights)
+        for key, expected in weights.items():
+            assert torch.equal(actual[key], expected), key
+
+
+def test_dsv41_missing_dense_engram_weight_fails(tmp_path):
+    """Missing dense Engram parameters (e.g. wkv) must fail completeness check."""
+    import torch.distributed.checkpoint as dcp
+    from torch.distributed.checkpoint import FileSystemWriter
+
+    import_plugin(["fsdp_training.models.deepseek_v41.convert"], strict=True)
+    directory = tmp_path / "origin"
+    directory.mkdir()
+    (directory / "config.json").write_text(
+        json.dumps({"model_type": "deepseek_v41", "text_config": {"n_routed_experts": 1}}),
+        encoding="utf-8",
+    )
+    embed = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+    write_index(
+        directory,
+        {
+            "model-00001-of-00001.safetensors": {
+                "embed.weight": embed,
+                "layers.2.engram.wkv.weight": torch.arange(16, dtype=torch.float32).reshape(2, 8),
+            }
+        },
+    )
+    dcp_dir = tmp_path / "dcp"
+    dcp.save({"model": {"model.embed.weight": embed}}, storage_writer=FileSystemWriter(str(dcp_dir / "release")))
+    output = tmp_path / "export"
+    with pytest.raises(RuntimeError, match="cannot be produced"):
+        cli.dcp_to_hf("deepseek_v41", str(dcp_dir / "release"), str(output), str(directory))
+    assert not list(output.iterdir())
+
+
+def test_collect_engram_tables_prechecks_combined_footprint(tmp_path, monkeypatch):
+    """Host-memory precheck sums every rebuilt table in one offline check."""
+    import torch.distributed.checkpoint as dcp
+    from torch.distributed.checkpoint import FileSystemReader, FileSystemWriter
+    from fsdp_training.checkpoint.dcp_utils import load_metadata
+
+    dcp_dir = tmp_path / "dcp"
+    model_state, expected_tables = {}, {}
+    for layer in (1, 14):
+        shard0 = torch.arange(16, dtype=torch.bfloat16).reshape(2, 8) + layer
+        shard1 = torch.arange(16, dtype=torch.bfloat16).reshape(2, 8) + 100 + layer
+        meta = {"logical_num_embeddings": 3, "physical_num_embeddings": 4, "embedding_dim": 8, "hash_fingerprint": ""}
+        model_state[f"model.engram_tables.layer_{layer}.ep_shard_00000_of_00002"] = shard0
+        model_state[f"model.engram_tables.layer_{layer}.ep_shard_00001_of_00002"] = shard1
+        model_state[f"model.engram_metadata.layer_{layer}.ep_shard_00000_of_00002"] = meta
+        model_state[f"model.engram_metadata.layer_{layer}.ep_shard_00001_of_00002"] = meta
+        expected_tables[f"layers.{layer}.engram.embed.weight"] = torch.cat([shard0, shard1], dim=0)[:3]
+    dcp.save({"model": model_state}, storage_writer=FileSystemWriter(str(dcp_dir)))
+
+    requested, captured_hints = [], []
+    monkeypatch.setattr(
+        engram_utils,
+        "ensure_host_memory",
+        lambda num_bytes, **kw: (requested.append(num_bytes), captured_hints.append(kw.get("hint", ""))),
+    )
+    tables = engram_utils.collect_engram_tables(dcp_dir, load_metadata(FileSystemReader(str(dcp_dir))))
+    assert set(tables) == set(expected_tables)
+    for key, tensor in expected_tables.items():
+        assert torch.equal(tables[key], tensor), key
+    assert requested == [128]
+    assert captured_hints and "offline dcp_to_hf" in captured_hints[0]
+    assert "save_format: dcp" not in captured_hints[0]
+
+
+def test_dsv41_output_keys_match_conversion(dsv41_hf_checkpoint):
+    """dcp_to_hf_output_keys must match dcp_to_hf for regular, packed expert,
+    reshaped patch_embed, and pass-through Engram keys."""
+    origin, _, _ = dsv41_hf_checkpoint
+    transform = cli._build_required_transform("deepseek_v41", str(origin))
+    experts = transform.num_experts
+    cases = {
+        "model.layers.0.attn.wq_a.weight": torch.ones(4, 4),
+        "model.embed.weight": torch.ones(6, 4),
+        "model.layers.0.ffn.experts.gate_up_proj": torch.arange(experts * 24, dtype=torch.float32).reshape(experts, 6, 4),
+        "model.layers.0.ffn.experts.down_proj": torch.arange(experts * 12, dtype=torch.float32).reshape(experts, 4, 3),
+        transform.PATCH_EMBED_KEY: torch.arange(96, dtype=torch.float32).reshape(2, 48),
+        "layers.0.engram.embed.weight": torch.ones(2, 4),
+    }
+    assert_output_keys_match_conversion(transform, cases)
+
+
+def test_dsv41_config_only_hf_dir_builds_expert_mappings_and_ignores(tmp_path):
+    """A config-only hf_dir must still build expert mappings and ignore release-only keys."""
+    import_plugin(["fsdp_training.models.deepseek_v41.convert"], strict=True)
+    cfg_dir = tmp_path / "cfg_only"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "deepseek_v41",
+                "text_config": {"num_hidden_layers": 2, "first_k_dense_replace": 1, "n_routed_experts": 2},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    transform = cli._build_required_transform("deepseek_v41", str(cfg_dir))
+    assert "model.layers.1.ffn.experts.gate_up_proj" in transform.dcp_to_hf_mapping
+    assert "model.layers.1.ffn.experts.down_proj" in transform.dcp_to_hf_mapping
+    split = transform.dcp_to_hf(
+        "model.layers.1.ffn.experts.gate_up_proj", torch.arange(2 * 6 * 4, dtype=torch.float32).reshape(2, 6, 4)
+    )
+    assert set(split) == {
+        "layers.1.ffn.experts.0.w1.weight",
+        "layers.1.ffn.experts.0.w3.weight",
+        "layers.1.ffn.experts.1.w1.weight",
+        "layers.1.ffn.experts.1.w3.weight",
+    }
+    for key in ("layers.1.engram.embed.weight", "layers.0.attn.weight.scale", "mtp.0.weight"):
+        assert transform.hf_to_dcp(key, torch.ones(2, 4)) is None
+    assert transform.hf_to_dcp("embed.weight", torch.ones(2, 4)) is not None

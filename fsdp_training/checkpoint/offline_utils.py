@@ -15,8 +15,6 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch.distributed.checkpoint import FileSystemReader, FileSystemWriter
 from tqdm import tqdm
-from transformers import AutoConfig, AutoProcessor, GenerationConfig
-
 from fsdp_training.checkpoint.dcp_utils import (
     extract_metadata,
     load_dcp_entries,
@@ -26,9 +24,14 @@ from fsdp_training.checkpoint.dcp_utils import (
     partial_save_dcp_state_dict,
     save_metadata,
 )
+from fsdp_training.checkpoint.engram_utils import (
+    collect_engram_tables,
+    internal_engram_dcp_keys,
+)
 from fsdp_training.checkpoint.hf_utils import (
     find_safetensors_index,
     merge_lora_weights,
+    save_hf_assets,
 )
 from fsdp_training.checkpoint.quant_utils import copy_hf_assets, strip_quantization_config
 from fsdp_training.checkpoint.utils import get_checkpoint_name, read_metadata
@@ -398,20 +401,6 @@ def _process_single_dcp_shard(
     return idx, safetensor_file, written
 
 
-def _save_hf_assets(model_assets_dir: Path, save_dir: Path) -> None:
-    config = AutoConfig.from_pretrained(model_assets_dir, trust_remote_code=True)
-    config.save_pretrained(save_dir)
-    try:
-        processor = AutoProcessor.from_pretrained(model_assets_dir, trust_remote_code=True)
-        processor.save_pretrained(save_dir)
-    except (OSError, ValueError):
-        pass
-    try:
-        GenerationConfig.from_pretrained(model_assets_dir).save_pretrained(save_dir)
-    except (OSError, ValueError):
-        pass
-
-
 def _predict_hf_keys(dcp_fqn: str, tensor_metadata, weight_transform) -> set[str]:
     """Predict reverse-converted HF keys without materializing checkpoint data."""
     if not dcp_fqn.startswith("model.") or not hasattr(tensor_metadata, "size"):
@@ -422,9 +411,13 @@ def _predict_hf_keys(dcp_fqn: str, tensor_metadata, weight_transform) -> set[str
     return set(weight_transform.dcp_to_hf(dcp_key, placeholder))
 
 
-def _check_expected_hf_keys(expected_keys: set[str], available_keys: set[str]) -> None:
-    """Fail on missing regular weights and warn on missing MTP weights."""
-    missing = expected_keys - available_keys
+def _check_expected_hf_keys(expected_keys: set[str], available_keys: set[str], ignorable_keys=()) -> None:
+    """Fail on missing regular weights and warn on missing MTP weights.
+
+    ``ignorable_keys`` carries origin-HF keys that the training model never
+    stores (e.g. FP8 ``.scale`` tensors); a pipeline declares them through
+    ``WeightTransformPipeline.ignore_keys``."""
+    missing = expected_keys - available_keys - set(ignorable_keys)
     missing_regular = sorted(key for key in missing if not _is_mtp_key(key))
     if missing_regular:
         raise RuntimeError(
@@ -489,6 +482,7 @@ def merge_dcp_to_hf_sharded(
 
     reader = FileSystemReader(str(storage_path))
     metadata = load_metadata(reader)
+    engram_tables = collect_engram_tables(storage_path, metadata)
     # Merge LoRA adapters before the routing pass so the merged values (not
     # the frozen DCP ones) reach the export.
     lora_overrides: dict[str, torch.Tensor] = {}
@@ -527,7 +521,10 @@ def merge_dcp_to_hf_sharded(
                     file_to_dcp_keys[filename].add(dcp_fqn)
 
         # Validate before writing anything so an incomplete export fails fast.
-        _check_expected_hf_keys(set(weight_map), predicted_keys | set(origin_mtp_weights))
+        ignorable_keys = getattr(weight_transform, "ignore_keys", frozenset())
+        _check_expected_hf_keys(
+            set(weight_map), predicted_keys | set(origin_mtp_weights), ignorable_keys
+        )
 
         # Merged LoRA base weights arrive via extra_weights; drop their DCP
         # keys (and the raw adapter entries) from the routing so the frozen
@@ -538,7 +535,7 @@ def merge_dcp_to_hf_sharded(
         for idx, (filename, hf_keys) in enumerate(sorted(file_to_hf_keys.items())):
             extra_weights = {
                 key: tensor
-                for source in (origin_mtp_weights, lora_overrides)
+                for source in (origin_mtp_weights, engram_tables, lora_overrides)
                 for key, tensor in source.items()
                 if weight_map.get(key) == filename
             }
@@ -547,17 +544,20 @@ def merge_dcp_to_hf_sharded(
             )
     else:
         filename = get_single_safetensors_filename(assets_path)
-        single_extra = {**origin_mtp_weights, **lora_overrides}
+        single_extra = {**origin_mtp_weights, **engram_tables, **lora_overrides}
         lora_adapter_keys = {
             fqn
             for fqn in metadata.state_dict_metadata
             if fqn.endswith((LORA_A_SUFFIX, LORA_B_SUFFIX))
         }
+        # Non-empty only for checkpoints with Host Engram tables; drop raw
+        # shard/metadata keys so only rebuilt tables (via extra_weights) export.
+        engram_internal_keys = internal_engram_dcp_keys(metadata)
         tasks.append(
             (
                 0,
                 filename,
-                set(metadata.state_dict_metadata) - lora_dcp_keys - lora_adapter_keys,
+                set(metadata.state_dict_metadata) - lora_dcp_keys - lora_adapter_keys - engram_internal_keys,
                 None,
                 single_extra,
                 storage_path,
@@ -567,7 +567,7 @@ def merge_dcp_to_hf_sharded(
     prepare_hf_export = getattr(weight_transform, "prepare_hf_export", None)
     if prepare_hf_export is not None:
         prepare_hf_export(assets_path)
-    _save_hf_assets(assets_path, output_path)
+    save_hf_assets(assets_path, output_path, include_generation_config=True)
 
     transform_lock = threading.Lock() if num_workers > 0 else None
     full_tasks = [

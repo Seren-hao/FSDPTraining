@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 from typing import Dict, Generator, List, Optional, Set, Tuple
 
 from pydantic import FilePath
@@ -13,6 +14,7 @@ from safetensors.torch import save_file
 import torch
 from torch.distributed.tensor import DTensor, Replicate
 from tqdm import tqdm
+from transformers import AutoConfig, AutoProcessor, GenerationConfig
 from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
 
 from fsdp_training import envs
@@ -263,6 +265,54 @@ def parse_fqn_to_filename_mapping_from_json(safetensor_idx_path: str) -> Dict[st
         return json.load(f)["weight_map"]
 
 
+_FALLBACK_HF_ASSET_FILES = (
+    "config.json",
+    "preprocessor_config.json",
+    "tokenizer_config.json",
+    "tokenizer.json",
+)
+
+
+def copy_fallback_hf_assets(model_assets_dir: Path, save_dir: Path) -> None:
+    """Copy raw JSON assets when transformers cannot parse a custom model_type,
+    keeping the exported checkpoint directory loadable."""
+    for asset_name in _FALLBACK_HF_ASSET_FILES:
+        asset = model_assets_dir / asset_name
+        if asset.is_file() and not (save_dir / asset_name).exists():
+            shutil.copyfile(asset, save_dir / asset_name)
+
+
+def save_hf_assets(
+    model_assets_dir: str | Path,
+    save_dir: str | Path,
+    *,
+    include_generation_config: bool = False,
+) -> None:
+    """Export HF config/processor/tokenizer assets with raw-file fallback for
+    custom model types not registered in transformers."""
+    assets_path = Path(model_assets_dir)
+    output_path = Path(save_dir)
+    try:
+        config = AutoConfig.from_pretrained(assets_path, trust_remote_code=True)
+        config.save_pretrained(output_path)
+    except ValueError:
+        logger.warning(
+            "AutoConfig cannot parse %s; copying the original config assets instead.",
+            assets_path,
+        )
+        copy_fallback_hf_assets(assets_path, output_path)
+    try:
+        processor = AutoProcessor.from_pretrained(assets_path, trust_remote_code=True)
+        processor.save_pretrained(output_path)
+    except (OSError, ValueError):
+        copy_fallback_hf_assets(assets_path, output_path)
+    if include_generation_config:
+        try:
+            GenerationConfig.from_pretrained(assets_path).save_pretrained(output_path)
+        except (OSError, ValueError):
+            pass
+
+
 @torch.no_grad()
 def get_model_save_state(
     model: torch.nn.Module,
@@ -272,9 +322,17 @@ def get_model_save_state(
     """Build a state dict suitable for HuggingFace safetensors saving.
     """
     from fsdp_training.checkpoint.dcp_checkpointer import LoraModelState, ModelState
+    from fsdp_training.checkpoint.engram_utils import strip_model_engram_state
 
     model_state_cls = LoraModelState if enable_lora else ModelState
-    return model_state_cls(model, save_ckpt_dtype).state_dict()
+    # Drop DCP-only Host Engram payloads (engram_tables/engram_metadata) so
+    # they do not leak into HF export; no-op for models without Host Engram.
+    state_dict = strip_model_engram_state(model_state_cls(model).state_dict())
+    if save_ckpt_dtype is not None:
+        for key, value in state_dict.items():
+            if isinstance(value, torch.Tensor) and torch.is_floating_point(value):
+                state_dict[key] = value.to(save_ckpt_dtype)
+    return state_dict
 
 
 @torch.no_grad()

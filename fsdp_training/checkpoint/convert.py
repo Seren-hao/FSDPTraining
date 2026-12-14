@@ -184,6 +184,10 @@ class WeightTransformPipeline(ABC):
     def __init__(self, **kwargs) -> None:
         self.hf_to_dcp_mapping: Dict[Tuple[str, ...], str] = {}
         self.dcp_to_hf_mapping: Dict[str, Tuple[str, ...]] = {}
+        # Released-checkpoint keys that may stay absent from a DCP-derived
+        # export (e.g. FP8 ``.scale`` tensors or inference-only weights);
+        # concrete pipelines populate this in ``__init__``.
+        self.ignore_keys: set = set()
 
     @abstractmethod
     def hf_to_dcp(

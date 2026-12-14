@@ -16,6 +16,12 @@ from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
 from fsdp_training import envs
 from fsdp_training.checkpoint.broadcast_utils import rank0_load_and_broadcast_hf_weights
 from fsdp_training.checkpoint.checkpointer import CheckpointerBase
+from fsdp_training.checkpoint.engram_utils import (
+    iter_host_engram_tables,
+    load_engram_hf_checkpoint,
+    planned_engram_hf_keys,
+    save_engram_hf_checkpoint,
+)
 from fsdp_training.checkpoint.utils import get_checkpoint_name
 from fsdp_training.checkpoint.hf_utils import (
     load_hf_weights,
@@ -92,6 +98,22 @@ class HuggingFaceCheckpointer(CheckpointerBase):
             for key, tensor in save_state.items():
                 if (isinstance(tensor, torch.Tensor) and torch.is_floating_point(tensor)):
                     save_state[key] = tensor.to(save_ckpt_dtype)
+
+        # Use the dedicated Host Engram / lazy per-shard HF save path when the
+        # model has Host-offloaded Engram tables or provides output-key planning.
+        engram_keys = planned_engram_hf_keys(state["model"])
+        if engram_keys or callable(getattr(weight_transform, "dcp_to_hf_output_keys", None)):
+            save_engram_hf_checkpoint(
+                model=state["model"],
+                save_state=save_state,
+                checkpoint_dir=checkpoint_dir,
+                model_assets_dir=model_assets_dir,
+                fqn_to_filename_mapping=fqn_to_filename_mapping,
+                weight_transform=weight_transform,
+                engram_keys=engram_keys,
+                save_ckpt_dtype=save_ckpt_dtype,
+            )
+            return
 
         if weight_transform is not None:
             new_state = {}
@@ -261,6 +283,20 @@ class HuggingFaceCheckpointer(CheckpointerBase):
 
         transform_cls = ckpt_register.get(model_id, None)
         weight_transform = transform_cls(hf_dir=path, mtp_num_layers=mtp_num_layers) if transform_cls else None
+
+        # Use the dedicated Host Engram HF load path when the model has
+        # Host-offloaded Engram tables.
+        host_engram_tables = iter_host_engram_tables(state["model"])
+        if host_engram_tables:
+            return load_engram_hf_checkpoint(
+                model=state["model"],
+                path=path,
+                host_engram_tables=host_engram_tables,
+                load_rank0_and_broadcast=load_rank0_and_broadcast,
+                load_strict=load_strict,
+                enable_lora=enable_lora,
+                weight_transform=weight_transform,
+            )
 
         original_num_threads = torch.get_num_threads()
         local_world_size = max(1, envs.LOCAL_WORLD_SIZE)
