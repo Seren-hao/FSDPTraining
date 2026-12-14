@@ -151,13 +151,24 @@ class ParallelState(metaclass=Singleton):
         self.register_funcs(self.ep_fsdp_device_mesh, mesh_dim_names)
 
         if self.vocab_parallel_size > 1:
-            vp_shape = (torch.distributed.get_world_size() // self.vocab_parallel_size, 1, self.vocab_parallel_size)
-            vp_mesh = init_device_mesh(get_device_type(), vp_shape, mesh_dim_names=("vdp", "vfsdp", "vp"))
-            self.vocab_device_mesh = vp_mesh
-            self.register_funcs(vp_mesh, ("vdp", "vfsdp", "vp"))
+            self.get_or_create_vocab_mesh()
 
         if torch.distributed.get_rank() == 0:
             logger.info(f'Parallel state initialized:\n {self.__str__()}')
+
+    def get_or_create_vocab_mesh(self) -> DeviceMesh:
+        """Host Engram also needs the singleton VP dimension when each rank holds a full table."""
+        if "vp" not in self.device_mesh_map:
+            shape = (torch.distributed.get_world_size() // self.vocab_parallel_size, 1, self.vocab_parallel_size)
+            names = ("vdp", "vfsdp", "vp")
+            if self.split_comm_groups:
+                mesh = _init_split_comm_mesh(shape, names, {})
+            else:
+                mesh = init_device_mesh(get_device_type(), shape, mesh_dim_names=names)
+            self.vocab_device_mesh = mesh
+            self.register_funcs(mesh, names)
+        return self.vocab_device_mesh
+
     def __str__(self):
         info = ''
         for name, _ in self.device_mesh_map.items():

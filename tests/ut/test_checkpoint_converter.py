@@ -573,7 +573,8 @@ def test_dsv41_flattened_patch_embed_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("indexed", [True, False])
-def test_dsv41_engram_export(tmp_path, indexed):
+@pytest.mark.parametrize("shard_domain", ["ep", "vp"])
+def test_dsv41_engram_export(tmp_path, indexed, shard_domain):
     """Host Engram DCP shards rebuild into layers.N.engram.embed.weight with
     alignment rows trimmed for both indexed and single-file origins."""
     import torch.distributed.checkpoint as dcp
@@ -602,10 +603,10 @@ def test_dsv41_engram_export(tmp_path, indexed):
             "model": {
                 "model.embed.weight": embed,
                 "model.layers.2.engram.wkv.weight": wkv,
-                "model.engram_tables.layer_2.ep_shard_00000_of_00002": shard0,
-                "model.engram_tables.layer_2.ep_shard_00001_of_00002": shard1,
-                "model.engram_metadata.layer_2.ep_shard_00000_of_00002": meta,
-                "model.engram_metadata.layer_2.ep_shard_00001_of_00002": meta,
+                f"model.engram_tables.layer_2.{shard_domain}_shard_00000_of_00002": shard0,
+                f"model.engram_tables.layer_2.{shard_domain}_shard_00001_of_00002": shard1,
+                f"model.engram_metadata.layer_2.{shard_domain}_shard_00000_of_00002": meta,
+                f"model.engram_metadata.layer_2.{shard_domain}_shard_00001_of_00002": meta,
             }
         },
         storage_writer=FileSystemWriter(str(dcp_dir / "release")),

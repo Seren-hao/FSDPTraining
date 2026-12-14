@@ -19,6 +19,7 @@ parallel:
     num_to_backward_prefetch: 1
   ulysses_parallel_size: 1
   expert_parallel_size: 128
+  vocab_parallel_size: 128
   expert_fully_shard_parallel_size: 1
   expert_data_parallel_size: 1
   ep_plan:

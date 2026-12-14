@@ -605,8 +605,8 @@ def load_sparse_optimizer_engram_state(sparse_optimizer, tables, sparse_state: D
     sparse_optimizer.load_state_dict(sparse_state[f"sparse_adam{suffix}"])
 
 
-ENGRAM_SHARD_KEY = re.compile(r"^(?:model\.){1,2}engram_tables\.layer_(\d+)\.ep_shard_(\d+)_of_(\d+)$")
-ENGRAM_META_KEY = re.compile(r"^(?:model\.){1,2}engram_metadata\.layer_(\d+)\.ep_shard_(\d+)_of_(\d+)\.(\w+)$")
+ENGRAM_SHARD_KEY = re.compile(r"^(?:model\.){1,2}engram_tables\.layer_(\d+)\.(?:ep|vp)_shard_(\d+)_of_(\d+)$")
+ENGRAM_META_KEY = re.compile(r"^(?:model\.){1,2}engram_metadata\.layer_(\d+)\.(?:ep|vp)_shard_(\d+)_of_(\d+)\.(\w+)$")
 
 
 def has_engram_dcp_state(metadata) -> bool:
@@ -659,7 +659,7 @@ def collect_engram_tables(
         missing = [rank for rank in range(ep_size) if rank not in shard_fqns]
         if missing:
             logger.warning(
-                "Engram table for layer %d is missing EP shards %s; skipping it.", layer, missing
+                "Engram table for layer %d is missing shards %s; skipping it.", layer, missing
             )
             continue
         pieces = [
@@ -699,7 +699,7 @@ def collect_engram_tables(
         hf_key = _engram_hf_key(layer)
         tables[hf_key] = physical[:logical_rows].contiguous()
         logger.info(
-            "Rebuilt Engram table for layer %d: %d rows x %d dims from %d EP shards.",
+            "Rebuilt Engram table for layer %d: %d rows x %d dims from %d shards.",
             layer, logical_rows, dim, ep_size,
         )
     return tables

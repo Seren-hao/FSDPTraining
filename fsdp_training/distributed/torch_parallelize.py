@@ -111,11 +111,10 @@ class ParallelApplier:
                 raise ValueError(
                     "Host Engram requires fully_shard_parallel_size > 1; DDP moves the entire model to device."
                 )
-            # Reuse Turbo's storage methods with Training's meshes. Turbo's
-            # pre_fsdp_hook expects an edp_efsdp accessor; Training exposes the
-            # same replica domain through get_ehsdp_device_mesh instead.
-            module.shard_(self.parallel_state.get_ep_device_mesh())
-            module.wire_replica_mesh(self.parallel_state.get_ehsdp_device_mesh())
+            mesh = self.parallel_state.get_or_create_vocab_mesh()
+            module.shard_(mesh["vp"])
+            # Training fixes V-FSDP at one, so VDP covers all replicas of this shard.
+            module.wire_replica_mesh(mesh["vdp"])
             # CPU owner-local weights must not be moved or sharded by their
             # parent block's FSDP wrapper. Engram projections remain managed.
             if name not in self.config.fsdp_plan.ignored_modules:

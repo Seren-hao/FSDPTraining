@@ -27,6 +27,7 @@ parallel:
   # cp1: TND still installs its runtime (zero-split arm) but never cuts across ranks.
   kvallgather_parallel_size: 1
   expert_parallel_size: 8
+  vocab_parallel_size: 8
   expert_fully_shard_parallel_size: 1
   expert_data_parallel_size: 1
   ep_plan:

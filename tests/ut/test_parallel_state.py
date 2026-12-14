@@ -54,7 +54,7 @@ def _parallel_state_worker(rank, store_directory):
         # KV-AllGather + Ulysses: flatten multiple CP dimensions alongside expert efsdp/ep.
         dict(data_parallel_size=1, fully_shard_parallel_size=4,
              kvallgather_parallel_size=2, ulysses_parallel_size=2,
-             expert_parallel_size=2, expert_fully_shard_parallel_size=2),
+             expert_parallel_size=2, expert_fully_shard_parallel_size=2, vocab_parallel_size=2),
     ]
     expected_shapes = [
         ((1, 4, 1, 1, 1, 1), (1, 1, 4)),
@@ -105,6 +105,14 @@ def _parallel_state_worker(rank, store_directory):
                 if state.expert_data_parallel_size > 1:
                     assert ehsdp.ndim == 2
                     assert ehsdp.get_group("edp") is state.get_edp_group()
+                with patch.object(parallel_state, "get_device_type", return_value="cpu"):
+                    mesh = state.get_or_create_vocab_mesh()
+                    assert mesh is state.get_or_create_vocab_mesh()
+                vp = layout.get("vocab_parallel_size", 1)
+                assert mesh.mesh_dim_names == ("vdp", "vfsdp", "vp")
+                assert torch.equal(mesh.mesh, torch.arange(4).reshape(4 // vp, 1, vp))
+                assert state.get_vp_group() is mesh["vp"].get_group()
+                _check_mesh(mesh, split, seen_groups)
                 if not split and index == 0:
                     # With splitting disabled, the full-world FSDP group still reuses WORLD.
                     assert state.get_fsdp_group() is dist.group.WORLD

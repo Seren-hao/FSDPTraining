@@ -111,8 +111,8 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
         enable_engram = getattr(config, "enable_engram", True)
         if prepare_deepseek_v41_tokenizer(tokenizer, model_args) or not enable_engram:
             # Synthetic validation vocab added reserved tokens, or Engram is
-            # explicitly disabled: host-offload Engram needs EP>1, so drop its
-            # layer ids to run the first smoke loss without sharding it.
+            # explicitly disabled: drop its layer ids to run the first smoke
+            # loss without the host-offload tables.
             model_args = replace(model_args, engram_layer_ids=(), engram_num_embeddings=())
         ops = {
             name.removeprefix("ops_"): value
@@ -180,7 +180,7 @@ class deepseek_v41ForConditionalGeneration(DeepseekV41ForCausalLMAdapter, BaseMo
                     if parameter.is_floating_point():
                         parameter.data = parameter.data.to(dtype=parameter_dtype)
             # Protect only this model's Host tables. ParallelApplier still owns
-            # their EP sharding, CPU initialization, and FSDP exclusion.
+            # their VP sharding, CPU initialization, and FSDP exclusion.
             for module in model.modules():
                 if getattr(module, "uses_host_offload", False):
                     module._apply = MethodType(_apply_preserving_host_engram_weight, module)

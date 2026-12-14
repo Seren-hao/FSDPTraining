@@ -25,6 +25,7 @@ parallel:
   ulysses_parallel_size: 1
   kvallgather_parallel_size: 16
   expert_parallel_size: 8
+  vocab_parallel_size: 8
   expert_fully_shard_parallel_size: 1
   # Keep EP within each node; replicate experts across nodes to avoid weight all-gathers.
   expert_data_parallel_size: 2

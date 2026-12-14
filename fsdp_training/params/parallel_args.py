@@ -254,8 +254,8 @@ class ParallelArguments(BaseArguments):
         if self.vocab_parallel_size == 1 or not vp_targets:
             if self.global_rank == 0 and (self.vocab_parallel_size > 1 or vp_targets):
                 logger.warning(
-                    "Skipping VP: vocab_parallel_size=%d, apply_modules=%s. "
-                    "VP requires a size greater than one and at least one target module.",
+                    "Skipping the embedding VP plan: vocab_parallel_size=%d, apply_modules=%s. "
+                    "The embedding plan requires a size greater than one and at least one target module.",
                     self.vocab_parallel_size, vp_targets,
                 )
             self.vp_plan = None
