@@ -51,7 +51,7 @@ data:
       video_maxlen: 64
 
     basic_parameters: &TRAIN_BASIC_PARAMETERS
-      cutoff_len: 1024
+      cutoff_len: 16384
       template: qwen3_vl_nothink
       enable_thinking: false
       train_on_prompt: false
@@ -117,6 +117,8 @@ features:
   chunkloss_plan:
     apply_module: lm_head
     chunk_size: 512
+    enable_weight_grad_tiling: true
+    weight_grad_tile_mb: 32.0  # Output tile size in MiB; ignored when tiling is disabled.
   # activation offload 配置
   enable_activation_offload: true
   activation_offload_plan:

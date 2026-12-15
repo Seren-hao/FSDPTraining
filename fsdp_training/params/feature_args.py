@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional, Any, Dict
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from fsdp_training.config.arguments.base_args import BaseArguments
 
@@ -149,6 +149,14 @@ class ChunkLossPlanConfig(BaseArguments):
         metadata={"help": "Maximum total tokens per chunk after merging batch and sequence dimensions; "
                           "any positive integer is supported. Legacy: None defaults to 1024. "
                           "CCE: None leaves token chunking to the kernel."},
+    )
+    enable_weight_grad_tiling: bool = field(
+        default=False, metadata={"help": "Tile output-head weight gradients for supported legacy chunk-loss models."},
+    )
+    weight_grad_tile_mb: float = Field(
+        default=32.0, gt=0, allow_inf_nan=False, strict=True,
+        description="Legacy dW output tile target in MiB (at least one row), not a workspace cap. "
+                    "Used only when enable_weight_grad_tiling is true.",
     )
     impl_type: Literal["legacy", "cce"] = field(
         default="legacy",
@@ -306,6 +314,8 @@ class FeatureArguments(BaseArguments):
     def _normalize_loss_plan(self):
         plan = self.chunkloss_plan
         impl = plan.impl_type
+        if plan.enable_weight_grad_tiling and (not self.enable_chunk_loss or impl != "legacy"):
+            raise ValueError("chunkloss_plan.enable_weight_grad_tiling requires enabled legacy chunk loss.")
 
         if impl == "cce" and not self.enable_chunk_loss:
             raise ValueError(

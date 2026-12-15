@@ -144,6 +144,11 @@ class FeaturesApplier:
         plan = self.config.chunkloss_plan
         if not self.config.enable_chunk_loss:
             return
+        if plan.enable_weight_grad_tiling:
+            if not getattr(model, "supports_weight_grad_tiling", False):
+                raise ValueError(f"{type(model).__name__} does not support chunkloss_plan.enable_weight_grad_tiling.")
+            if self.config.loss_cfg.loss_type == "raw":
+                raise ValueError("chunkloss_plan.enable_weight_grad_tiling requires a Training-managed loss, not raw.")
         configure_chunk_loss = getattr(model, "configure_chunk_loss", None)
         if callable(configure_chunk_loss):
             configure_chunk_loss(plan)

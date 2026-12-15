@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
+import yaml
 
 from fsdp_training.loss import loss_func
 from fsdp_training.params.feature_args import FeatureArguments
@@ -121,8 +122,77 @@ def test_non_power_of_two_config_and_single_switch():
     config = FeatureArguments(enable_chunk_loss=True, chunkloss_plan={"chunk_size": 1000})
     assert config.chunkloss_plan.chunk_size == 1000
     assert config.chunkloss_plan.vocab_tile_size is None
+    assert config.chunkloss_plan.enable_weight_grad_tiling is False
+    assert config.chunkloss_plan.weight_grad_tile_mb == 32.0
     assert "enable_dynamic_chunk_loss" not in config.model_dump()
     assert "total_chunk_size" not in config.chunkloss_plan.model_dump()
+
+
+@pytest.mark.parametrize(("settings", "expected_budget", "per_chunk"), [
+    ("{}", None, [11]),
+    ("{weight_grad_tile_mb: 0.00005}", None, [11]),
+    ("{enable_weight_grad_tiling: false, weight_grad_tile_mb: 0.00005}", None, [11]),
+    ("{enable_weight_grad_tiling: true}", 32.0, [11]),
+    ("{enable_weight_grad_tiling: true, weight_grad_tile_mb: 0.00005}", 0.00005, [3, 3, 3, 2]),
+])
+def test_legacy_budget_from_yaml_to_addmm(monkeypatch, settings, expected_budget, per_chunk):
+    from fsdp_training.features.apply_features import FeaturesApplier
+    from fsdp_training.models.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForConditionalGeneration
+    from fsdp_training.train.train_engine import TrainEngine
+
+    config = FeatureArguments(enable_chunk_loss=True, loss_cfg={"loss_type": "default"},
+                              chunkloss_plan={"chunk_size": 4, **yaml.safe_load(settings)})
+    model = Qwen3_5MoeForConditionalGeneration.__new__(Qwen3_5MoeForConditionalGeneration)
+    torch.nn.Module.__init__(model)
+    model.lm_head = torch.nn.Linear(4, 11, bias=False)
+    FeaturesApplier(config).apply_chunkloss(model)
+    engine = SimpleNamespace(args=SimpleNamespace(features=config, model=SimpleNamespace(mtp_num_layers=1)), model=model)
+    hidden, weight, labels = _inputs()
+    TrainEngine.set_loss_func(engine, {"labels": labels})
+    observed = []
+    budgets = []
+    kernel = importlib.import_module("fsdp_turbo.memory.chunk_loss.chunk_loss")
+    tile_rows = kernel._weight_grad_tile_rows
+    addmm = torch.Tensor.addmm_
+
+    def record_budget(weight, value):
+        budgets.append(value)
+        return tile_rows(weight, value)
+
+    def record(target, left, right):
+        observed.append(target.size(0))
+        return addmm(target, left, right)
+
+    monkeypatch.setattr(torch.Tensor, "addmm_", record)
+    monkeypatch.setattr(kernel, "_weight_grad_tile_rows", record_budget)
+    for loss_fn in (model.loss_function, model.mtp_loss_function):
+        observed.clear()
+        loss = loss_fn(hidden, weight, None)
+        assert observed and observed == per_chunk * (len(observed) // len(per_chunk))
+        assert torch.isfinite(loss)
+    assert budgets == [expected_budget, expected_budget]
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, True, float("nan"), float("inf")])
+def test_invalid_weight_grad_tile_mb(value):
+    with pytest.raises(ValueError, match="weight_grad_tile_mb"):
+        FeatureArguments(enable_chunk_loss=True, chunkloss_plan={"weight_grad_tile_mb": value})
+
+
+@pytest.mark.parametrize(("enabled", "impl"), [(False, "legacy"), (True, "cce")])
+def test_weight_grad_budget_requires_legacy_chunk_loss(enabled, impl):
+    with pytest.raises(ValueError, match="enable_weight_grad_tiling"):
+        FeatureArguments(enable_chunk_loss=enabled, chunkloss_plan={"impl_type": impl, "enable_weight_grad_tiling": True})
+
+
+def test_other_models_do_not_opt_in_to_weight_grad_tiling():
+    from fsdp_training.features.apply_features import FeaturesApplier
+
+    model = torch.nn.Module()
+    config = FeatureArguments(enable_chunk_loss=True, loss_cfg={"loss_type": "default"},
+                              chunkloss_plan={"enable_weight_grad_tiling": True})
+    with pytest.raises(ValueError, match="does not support.*enable_weight_grad_tiling"):
+        FeaturesApplier(config).apply_chunkloss(model)
 
 
 def test_training_passes_unsplit_labels_and_sample_denominators():

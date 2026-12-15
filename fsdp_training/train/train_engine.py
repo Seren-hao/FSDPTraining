@@ -153,8 +153,10 @@ class TrainEngine:
         plan = args.features.chunkloss_plan
         chunk_size = plan.chunk_size
         vocab_tile_size = plan.vocab_tile_size
+        weight_grad_tile_mb = plan.weight_grad_tile_mb if plan.enable_weight_grad_tiling else None
 
-        loss_func = build_loss_func(args.features.loss_cfg.loss_type, chunk_size=chunk_size, vocab_tile_size=vocab_tile_size, **batch_data)
+        loss_func = build_loss_func(args.features.loss_cfg.loss_type, chunk_size=chunk_size, vocab_tile_size=vocab_tile_size,
+                                    weight_grad_tile_mb=weight_grad_tile_mb, **batch_data)
 
         if hasattr(self.model, "loss_function"):
             self.model.loss_function = loss_func
@@ -166,6 +168,7 @@ class TrainEngine:
                 args.features.loss_cfg.loss_type,
                 chunk_size=chunk_size,
                 vocab_tile_size=vocab_tile_size,
+                weight_grad_tile_mb=weight_grad_tile_mb,
                 is_mtp=True,
                 **batch_data,
             )

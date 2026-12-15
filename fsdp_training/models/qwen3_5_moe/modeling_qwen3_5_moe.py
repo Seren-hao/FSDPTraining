@@ -18,6 +18,8 @@ from fsdp_training.utils.register import model_register
 class Qwen3_5MoeForConditionalGeneration(TurboQwen3_5MoeForConditionalGeneration):
     """Keep the Training model ID while inheriting Turbo's complete computation."""
 
+    supports_weight_grad_tiling = True
+
     @staticmethod
     def overwrite_transformer_config(
         transformer_config: Qwen3_5MoeConfig,

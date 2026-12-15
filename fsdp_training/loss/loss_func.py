@@ -1,4 +1,4 @@
-from functools import wraps
+from functools import partial, wraps
 from typing import Optional
 
 import torch
@@ -127,6 +127,7 @@ def build_loss_func(
     chunk_size=None,
     vocab_tile_size=None,
     is_mtp=False,
+    weight_grad_tile_mb=None,
     **kwargs
 ):
     """Build a batch loss; chunk_size is a positive total-token limit, not a sequence length."""
@@ -169,6 +170,8 @@ def build_loss_func(
 
     elif chunk_size is not None:
         from fsdp_turbo.memory.chunk_loss.chunk_loss import chunk_loss, calculate_lm_loss
+        if weight_grad_tile_mb is not None:
+            chunk_loss = partial(chunk_loss, weight_grad_tile_mb=weight_grad_tile_mb)
 
         # Return a closure that computes the chunked language modeling loss using the prepared config.
 
