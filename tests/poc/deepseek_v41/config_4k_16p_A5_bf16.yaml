@@ -80,7 +80,7 @@ model:
   ops_compressor: ascendc
   ops_hf32_linear: ascendc
   ops_einsum: deepgemm
-  ops_vision_flash_attention: ascendc
+  ops_flash_attention: ascendc
   ops_rope: ascendc
   ops_inplace_rope: triton
   ops_partial_rope: ascendc

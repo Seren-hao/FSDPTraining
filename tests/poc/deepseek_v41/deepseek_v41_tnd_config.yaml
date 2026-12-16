@@ -91,7 +91,6 @@ model:
   use_fused_compressor: false
   use_fused_mhc: false
   use_triton_inplace_rope: false
-  use_fused_vision_flash_attn: false
   ops_clipped_swiglu: eager
   use_fused_engram: false
 

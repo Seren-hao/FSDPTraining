@@ -64,7 +64,7 @@ model:
   ops_compressor: eager
   ops_hf32_linear: ascendc
   ops_einsum: eager
-  ops_vision_flash_attention: eager
+  ops_flash_attention: eager
   ops_rope: ascendc
   ops_inplace_rope: eager
   ops_partial_rope: eager
