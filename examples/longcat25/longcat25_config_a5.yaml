@@ -22,7 +22,6 @@ parallel:
     dispatcher: all2all
     fixed_router: false
     use_fused_ops: true
-  expert_fully_shard_parallel_size: 2
   vocab_parallel_size: 8
   vp_plan:
     apply_modules:
@@ -39,14 +38,14 @@ data:
       formatting: sharegpt
 
     preprocess_parameters:
-      model_name_or_path: &HF_MODEL_LOAD_PATH ./LongCat-2.5
+      model_name_or_path: &HF_MODEL_LOAD_PATH ./LongCat-2.5  # 替换为HF模型目录（含config.json和分词器；随机初始化仅需配置和分词器）
       use_fast_tokenizer: true
 
     basic_parameters:
       cutoff_len: 8192
       template: longcat25
-      dataset_dir: data
-      dataset: null
+      dataset_dir: data           # 替换为图片等媒体文件根目录，与标注中images字段的相对路径拼接
+      dataset: null               # 替换为标注JSON/JSONL文件路径（从仓库根目录解析，不会自动拼接dataset_dir）
       preprocess_on_fly: false
       stage: sft
       packing: true
@@ -67,7 +66,7 @@ data:
 # 模型配置
 model:
   model_id: longcat25
-  model_name_or_path: *HF_MODEL_LOAD_PATH
+  model_name_or_path: *HF_MODEL_LOAD_PATH  # 复用上方HF模型目录锚点，修改路径只需改上方一处
   attn_implementation: eager
   dtype: fp32
 
@@ -106,7 +105,7 @@ training:
     - fsdp_training/models/longcat25
     - fsdp_training/data/datasets/lf
   log_interval: 1
-  manual_gc_interval: 40
+  manual_gc_interval: 50
   clip_grad_foreach: false
   allow_hf32: false
 

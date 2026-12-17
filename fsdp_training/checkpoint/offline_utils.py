@@ -249,7 +249,7 @@ def get_single_safetensors_filename(directory: Path) -> str:
 
 
 def _is_mtp_key(key: str) -> bool:
-    return key.startswith("mtp.")
+    return key.startswith(("mtp.", "model.mtp."))
 
 
 def _merge_lora_keys_from_dcp(

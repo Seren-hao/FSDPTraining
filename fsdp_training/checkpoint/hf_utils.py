@@ -295,7 +295,7 @@ def save_hf_assets(
     try:
         config = AutoConfig.from_pretrained(assets_path, trust_remote_code=True)
         config.save_pretrained(output_path)
-    except ValueError:
+    except (OSError, ValueError):
         logger.warning(
             "AutoConfig cannot parse %s; copying the original config assets instead.",
             assets_path,
