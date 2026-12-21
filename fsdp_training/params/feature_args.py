@@ -167,6 +167,12 @@ class ChunkLossPlanConfig(BaseArguments):
         metadata={"help": "Vocab tile size for CCE loss"},
     )
 
+    store_logits: bool = field(
+        default=False,
+        metadata={"help": "Save CCE logits in the projection dtype for backward."},
+    )
+
+
 class LossArguments(BaseArguments):
     loss_type: Optional[str] = field(
         default="raw",

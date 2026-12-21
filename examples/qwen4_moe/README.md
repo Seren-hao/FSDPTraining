@@ -61,18 +61,17 @@ python -c "from fsdp_turbo.models.qwen.qwen4_moe import Qwen4MoeForConditionalGe
 
 本示例使用单机 8 张昇腾 NPU 对 Qwen4-35B-A3B 进行全参数图文指令微调。以下命令均在 FSDPTraining 仓库根目录执行。
 
-**权重下载及转换**
+**权重下载与加载**
 
-将 [Qwen4-35B-A3B 官方模型](https://huggingface.co/Qwen/Qwen4-35B-A3B) 下载至 `./ckpt/Qwen4-35B-A3B`，保留配置、tokenizer、processor、权重分片及索引。首次训练前运行一次 [prepare_weights.py](./prepare_weights.py)。
+下载官方 HF 权重，保留配置、tokenizer、processor、权重分片和索引：
 
 ```bash
 hf download Qwen/Qwen4-35B-A3B --local-dir ./ckpt/Qwen4-35B-A3B
-python examples/qwen4_moe/prepare_weights.py \
-    ./ckpt/Qwen4-35B-A3B \
-    ./ckpt/Qwen4-35B-A3B-training
 ```
 
-官方权重以 128 个参数保存 PLE 的 n-gram embedding。脚本在 CPU 上加载模型，检查缺失、多余和形状不匹配的参数，将 PLE 表整理成训练模型的单个 embedding 参数，再写出 HF safetensors。请预留整模加载所需的主机内存和一份输出权重的磁盘空间，输出目录须尚未创建。
+默认使用 `training.load_format: hf`，直接从官方 HF 目录读取权重。普通示例使用 `./ckpt/Qwen4-35B-A3B`。
+
+使用已转换的 DCP 时，将 `training.load_format` 改为 `dcp`，将 `training.load` 指向转换后的 checkpoint 根目录（包含 `release/` 的上一级）。模型配置和 tokenizer/processor 的 `model_name_or_path` 仍指向官方 HF 目录。
 
 **数据集准备及处理**
 
@@ -90,11 +89,21 @@ python examples/qwen4_moe/prepare_weights.py \
 ]
 ```
 
+需要训练带推理过程的数据时，将模板切换为 `qwen4_vl_think`。assistant 内容应包含完整的 `<think>推理内容</think>` 和最终回答；
+
 **真实数据。** 使用 COCO train2017 和 LLaVA-Instruct 标注时，先将对话整理为上述格式，再把 `data.dataset_param.basic_parameters` 中的 `dataset_dir` 指向图片根目录，`dataset` 指向标注文件，`cache_dir` 指向可写的缓存目录。
 
 ### 2. 配置参数
 
 编辑 [qwen4_35B_config.yaml](./qwen4_35B_config.yaml) 配置数据、模型和训练参数。
+
+【GDN与QSA】
+
+示例使用`model.gdn_implementation: ascendc`和`model.gdn_qk_l2norm_mode: external`。请安装支持分组头的FLA和提供`mindspeed_ops.api.triton.l2norm`的MindSpeed Ops。非重入重计算时，`features.recompute_plan.op_replay_scopes`中的`gdn_core_raw`缓存`fsdp_turbo.chunk_gdn_core_fwd.default`的结果。切回`fused`或使用`eager`时，删除`gdn_core_raw`这一项，并移除`gdn_qk_l2norm_mode`（默认`fused`）。
+
+`model.qsa_implementation`选择注意力实现。示例显式固定`lightning_indexer_v2_implementation: ascendc`和`qsa_id2mask_implementation: triton`，避免后端自动派发到较慢实现。需要安装与当前CANN和torch_npu匹配的Lightning Indexer V2 Ascend算子及Triton环境。
+
+QHC默认使用`qhc_implementation: ascendc`，并对attention和MLP残差都启用融合注入。该后端需要安装匹配环境的`cann_ops_transformer_custom` Python wheel和对应的QHC `.run`算子包；缺少时请按算子发布说明安装，或将QHC切换为`triton`。
 
 【数据目录配置】
 
@@ -105,9 +114,9 @@ python examples/qwen4_moe/prepare_weights.py \
 | 配置字段 | 目录及用途 |
 | --- | --- |
 | `model.model_name_or_path`、`data.dataset_param.preprocess_parameters.model_name_or_path` | 原始 HF 目录，分别读取模型配置和图文预处理资源 |
-| `training.load` | 转换后的 HF 目录，训练器根据 VP/FSDP 分片布局把权重加载到各 rank |
+| `training.load` | 官方 HF 模型目录，或与 `load_format: dcp` 配套的 checkpoint 根目录。 |
 
-从预训练权重开始新一轮 SFT 时，保留 `training.load`、`load_format: hf`、`load_strict: true`、`no_load_optim: true` 和 `no_load_rng: true`。这条路径只加载模型参数，可直接使用准备好的 safetensors，无需离线生成 DCP。
+从预训练权重开始新一轮 SFT 时，保留 `training.load`、`load_format: hf`、`load_strict: true`、`no_load_optim: true` 和 `no_load_rng: true`。这条路径只加载模型参数，可直接使用官方 HF safetensors，无需离线生成 DCP。
 
 默认 `training.save: ''`、`save_interval: 0`，仅记录训练日志。需要保留训练状态时，在 `training` 中设置保存目录和正数间隔，例如 `save: ./ckpt/qwen4_sft`、`save_interval: 10`，并保留 `save_format: dcp`、`no_save_optim: false`、`no_save_rng: false`。
 
@@ -138,3 +147,7 @@ bash examples/qwen4_moe/finetune_qwen4_35B.sh
 在 [qwen4_35B_config.yaml](./qwen4_35B_config.yaml) 的 `training` 下添加 `lora` 配置，将 `training.lora.enable` 设为 `true`，然后使用第 3 节的脚本启动微调。
 
 目标模块选择、适配器权重的保存与加载，以及合并到 HF 权重的方法，见 [LoRA 微调文档](../../docs/zh/tasks/lora_finetune.md)。
+
+### Host VP
+
+`qwen4_35B_config.yaml`默认启用Host VP，将PLE词表分片和SparseAdam状态放在CPU内存中，以降低8卡训练的NPU显存压力；请预留足够的主机内存。若主机内存不足，可将`parallel.vp_plan.host_by_cpu`设为`false`，并同时将`parallel.vp_plan.prefetch`设为`false`，让PLE状态保留在设备侧；Host VP关闭时不能启用VP prefetch。

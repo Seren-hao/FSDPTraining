@@ -128,6 +128,7 @@ def build_loss_func(
     vocab_tile_size=None,
     is_mtp=False,
     weight_grad_tile_mb=None,
+    store_logits=False,
     **kwargs
 ):
     """Build a batch loss; chunk_size is a positive total-token limit, not a sequence length."""
@@ -162,7 +163,7 @@ def build_loss_func(
             loss = chunk_loss_cce_fused(
                 hidden_states, head_weight, shift_labels,
                 vt=vocab_tile_size, ignore_index=ignore_index,
-                seq_chunk_size=chunk_size,
+                seq_chunk_size=chunk_size, store_logits=store_logits,
             )
             # Alpha normalization (CCE forward outputs unnormalized sum loss)
             # Autograd automatically handles gradient scaling for / alpha during backward

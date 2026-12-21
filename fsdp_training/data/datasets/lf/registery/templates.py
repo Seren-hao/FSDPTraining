@@ -94,6 +94,22 @@ _register_template(
 )
 
 
+# Qwen4 reasoning SFT. Reasoning tags are part of the assistant target.
+_register_template(
+    name="qwen4_vl_think",
+    params=RegisterParams(
+        format_prefix=EmptyFormatter(slots=["<|im_start|>system\nReasoning effort is set to high.<|im_end|>"]),
+        format_system=StringFormatter(slots=["\n<|im_start|>system\n{{content}}<|im_end|>"]),
+        format_user=StringFormatter(slots=[
+            "\n<|im_start|>user\n{{content}}<|im_end|>\n<|im_start|>assistant\n"
+        ]),
+        format_assistant=StringFormatter(slots=["{{content}}<|im_end|>"]),
+        stop_words=["<|im_end|>"],
+        replace_eos=True,
+    ),
+    mm_plugin=get_mm_plugin(name="qwen3_vl", image_token="<|image_pad|>", video_token="<|video_pad|>"),
+)
+
 # Qwen3.6 / Qwen3.5-MoE official tools system prompt (XML-style function call).
 # Mirrors chat_template.jinja in the model repo so SFT formatting matches inference.
 qwen3_6_tools_slot = (
