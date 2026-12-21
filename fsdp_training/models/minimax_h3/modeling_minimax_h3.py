@@ -18,7 +18,7 @@ class MiniMaxH3ForTraining(WeightInitMixin, TurboMiniMaxH3ForTraining, BaseModel
 
     @classmethod
     def _from_config(cls, config: ModelArguments) -> "MiniMaxH3ForTraining":
-        """Read the structure config and pass explicit deterministic replay context."""
+        """Read the structure config and forward training and acceleration options."""
         model_config = json.loads((Path(config.model_name_or_path) / "config.json").read_text())
         if getattr(config, "dit_num_layers", None) is not None:
             model_config["num_layers"] = int(config.dit_num_layers)
@@ -26,6 +26,12 @@ class MiniMaxH3ForTraining(WeightInitMixin, TurboMiniMaxH3ForTraining, BaseModel
         return cls(
             **model_config,
             attn_implementation=config.attn_implementation,
+            adaln_cast_before_modulation=getattr(config, "adaln_cast_before_modulation", False),
+            ulysses_use_host_seq_len=getattr(config, "ulysses_use_host_seq_len", False),
+            ulysses_async_qkv=getattr(config, "ulysses_async_qkv", False),
+            ulysses_mc2=getattr(config, "ulysses_mc2", False),
+            ulysses_mc2_comm_mode=getattr(config, "ulysses_mc2_comm_mode", None),
+            enable_fused_swiglu=getattr(config, "enable_fused_swiglu", True),
             loss_replay_seed=getattr(config, "loss_replay_seed", None),
             loss_replay_data_parallel_rank=state.get_dp_rank() if state else 0,
             loss_replay_data_parallel_size=state.get_dp_group_size() if state else 1,

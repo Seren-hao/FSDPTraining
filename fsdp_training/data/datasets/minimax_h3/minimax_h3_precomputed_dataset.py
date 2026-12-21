@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import torch
+from PIL import Image
 from torch.utils.data import Dataset
 
 from fsdp_training.utils.register import data_register
@@ -47,12 +48,14 @@ class MiniMaxH3PrecomputedDataset(Dataset):
         return len(self.cache_files) * self.dataset_repeat
 
     def __getitem__(self, index):
-        shared, positive, _ = torch.load(
-            self.cache_files[index % len(self.cache_files)],
-            map_location="cpu",
-            # FL2VA cache inputs contain tensors and primitive metadata only.
-            weights_only=True,
-        )
+        # DiffSynth Ref2VA caches can retain prepared PIL images and frames.
+        # Allow that class while keeping weights-only loading for the cache.
+        with torch.serialization.safe_globals([Image.Image]):
+            shared, positive, _ = torch.load(
+                self.cache_files[index % len(self.cache_files)],
+                map_location="cpu",
+                weights_only=True,
+            )
         packed = positive["packed"]
         output = {
             "input_latents": shared["input_latents"],

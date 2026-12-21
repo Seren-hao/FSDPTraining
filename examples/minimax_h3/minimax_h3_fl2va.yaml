@@ -11,9 +11,10 @@ parallel:
     cast_forward_inputs: false
     cpu_offload: false
   ring_attention_size: 1
-  ulysses_parallel_size: 1 # 开启 Ulysses CP 时使用 flash_attention_2
+  ulysses_parallel_size: 8
   expert_parallel_size: 1
   expert_fully_shard_parallel_size: 1
+  split_comm_groups: true
 
 # 数据配置
 data:
@@ -38,6 +39,10 @@ model:
   dit_num_layers: 50
   model_name_or_path: &HF_MODEL_LOAD_PATH ./checkpoints/MiniMax-H3/FL2VA/transformer # 替换为原始 HF 权重目录
   attn_implementation: flash_attention_2
+  ulysses_use_host_seq_len: true
+  ulysses_async_qkv: true
+  ulysses_mc2: true
+  ulysses_mc2_comm_mode: null
 
 # 优化特性配置
 features:
@@ -46,14 +51,43 @@ features:
     apply_modules:
       - blocks.{*}
     use_reentrant: false
+    op_replay_scopes:
+      - name: h3_fa
+        apply_modules:
+          - blocks.{*}.attn
+        cache_ops:
+          - npu.npu_fusion_attention.default
+          - aten.mm.default
+          - aten.linear.default
+          - aten.matmul.default
+          - npu.npu_all_to_all_matmul.default
+        save_rng: true
+      - name: h3_ffn_gemm
+        apply_modules:
+          - blocks.{*}.mlp.fc1
+          - blocks.{*}.mlp.fc2
+        cache_ops:
+          - aten.mm.default
+          - aten.addmm.default
+          - aten.linear.default
+        save_rng: false
+  swap_plan:
+    capacity_mb: 2048
+    keep_rate: 0.0
+    enable_prefetch: true
   loss_cfg:
     loss_type: default
     router_aux_loss_coef: 0.0
+  enable_activation_offload: true
+  activation_offload_plan:
+    impl: stash
+    apply_modules:
+      - blocks.{*}
 
 # 训练配置
 training:
   micro_batch_size: 1 # 当前仅支持单样本缓存训练
-  gradient_accumulation_steps: 1
+  gradient_accumulation_steps: 2
   seed: 42
   lr: 1.0e-5
   lr_decay_style: constant

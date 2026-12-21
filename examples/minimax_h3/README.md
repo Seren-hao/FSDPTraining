@@ -13,6 +13,7 @@
 - [微调](#微调)
   - [配置文件](#配置文件)
   - [启动训练](#启动训练)
+  - [FA 算子重放](#fa-算子重放)
   - [正式训练配置](#正式训练配置)
 - [环境变量声明](#环境变量声明)
 - [注意事项](#注意事项)
@@ -81,14 +82,14 @@ python -m pip install diffsynth==2.2.3
 
 ## 权重下载
 
-FL2VA 使用 FL2VA 权重。在 FSDPTraining 根目录下载到示例 YAML 默认引用的位置：
+T2VA 和 FL2VA 共用 FL2VA 权重，Ref2VA 使用 Ref2VA 权重。在 FSDPTraining 根目录下载所需任务的权重：
 
 ```bash
 python -m pip install modelscope
 modelscope download \
   --model MiniMax/MiniMax-H3 \
   --local_dir ./checkpoints/MiniMax-H3 \
-  --include 'FL2VA/**' LICENSE README.md
+  --include 'FL2VA/**' 'Ref2VA/**' LICENSE README.md
 ```
 
 训练需要的核心目录如下：
@@ -109,8 +110,7 @@ FSDPTraining 训练阶段只读取 `transformer` 目录；其他组件由仓内�
 
 ### 任务与缓存格式
 
-FL2VA 的监督目标为目标视频及其同步音频，条件输入为 prompt、首帧和尾帧。
-CSV 至少需要以下字段：
+三种任务的监督目标都是目标视频及其同步音频。T2VA 和 FL2VA 的 CSV 至少需要以下字段：
 
 ```csv
 video,prompt,input_audio
@@ -173,19 +173,8 @@ data/minimax_h3/fl2va_cache/
 
 ### 配置文件
 
-示例配置用于单机8卡、100个 optimizer step 的功能和数值验证，使用 BF16
-前向、FP32 梯度归约、AdamW、固定数据顺序和固定随机输入。
-
-| 配置项 | FL2VA |
-| --- | ---: |
-| `dit_num_layers` | 10 |
-| `ulysses_parallel_size` | 1 |
-| `gradient_accumulation_steps` | 1 |
-| `dataset_repeat` | 4 |
-| 8卡 global batch | 8 |
-
-当前 `tools.profile.enable=true`，采样范围为 `start_step=10`、`end_step=11`。
-配置修改后以实际 YAML 为准。
+示例默认单机 8 卡、完整 50 层，使用 BF16 前向、FP32 梯度归约和 AdamW。
+默认训练 1000 步、关闭确定性与 profiler。任务所需数据和权重由各自 YAML 指定。
 
 运行前确认 YAML 中的以下路径与本地资产一致：
 
@@ -200,28 +189,45 @@ data/minimax_h3/fl2va_cache/
 激活训练环境后，从 FSDPTraining 仓库根目录运行：
 
 ```bash
-export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
-export NPUS_PER_NODE=8
+# 选择对应的训练脚本
 bash examples/minimax_h3/finetune_minimax_h3_fl2va.sh
-```
-
-启动脚本通过 `ASCEND_ENV` 初始化 CANN，其他安装路径可在运行前设置该变量。
-训练日志默认写入 `logs/minimax_h3/train_*.log`。可通过环境变量覆盖配置和日志目录：
-
-```bash
-CONFIG_PATH=/path/to/minimax_h3_fl2va.yaml \
-LOG_DIR=logs/minimax_h3_custom \
-bash examples/minimax_h3/finetune_minimax_h3_fl2va.sh
+# bash examples/minimax_h3/finetune_minimax_h3_t2va.sh
+# bash examples/minimax_h3/finetune_minimax_h3_ref2va.sh
 ```
 
 多机训练可设置 `NNODES`、`NODE_RANK`、`MASTER_ADDR` 和 `MASTER_PORT`。并行配置变化后，
 需要重新计算 data parallel size 和梯度累积步数，以保持预期 global batch。
 例如单机8卡改为 `ulysses_parallel_size=2` 时，设 `gradient_accumulation_steps=2` 可保持 global batch 为8。
 
+### FL2VA 性能配置
+
+从相同的 HF 权重、缓存、随机种子和并行配置开始，每次改变一个配置项。可先用
+`parallel.ulysses_parallel_size: 8` 建立 CP8 基线，再启用下列模型选项：
+
+| 选项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `model.ulysses_use_host_seq_len` | `false` | 在单有效段 CP 路径用已有的有效长度裁剪 FA 输入，并补零后交换输出。 |
+| `model.adaln_cast_before_modulation` | `false` | FP32 索引后立即回转输入 dtype，减少 FP32 调制中间张量。回转位置会改变低精度舍入，需要单独核对训练精度。 |
+| `model.enable_fused_swiglu` | `true` | NPU 上融合 DiT 主干和文本 refiner 的 SwiGLU。设为 `false` 可使用 SiLU 和逐元素乘法进行对照。 |
+| `model.ulysses_async_qkv` | `false` | 分路投影 Q/K/V 并与输入 All-to-All 重叠。 |
+| `model.ulysses_mc2` | `false` | 将输出 All-to-All 与线性投影融合。 |
+| `model.ulysses_mc2_comm_mode` | `null` | 使用 CANN 的默认通信模式，也可按部署环境指定 `ai_cpu` 或 `ccu`。 |
+
+通算重叠用于 NPU 上的单有效段、等长分片全参训练。输出融合要求 CP 组大小为
+2、4、8 或 16、BF16/FP16 和配套 CANN 算子。LoRA 须关闭 Async QKV 和 MC²。
+
+### FA 算子重放
+
+FL2VA 示例以 `features.recompute_plan.op_replay_scopes` 在 DiT block 的 `attn`
+中缓存 `npu.npu_fusion_attention.default` 的前向结果。用 `features.swap_plan.enable_prefetch`
+对照预取。需要验证 MindSpeed-MM 的 swap 容量时，再将 `features.swap_plan.capacity_mb`
+从 1024 调到 4096，分别记录两项配置对步时和内存的影响。
+反向的激活重计算命中缓存时跳过 FA 前向重算，FA 的梯度计算照常执行。
+该功能要求开启 non-reentrant 重计算，并使用 `flash_attention_2`。
+
 ### 正式训练配置
 
-示例 YAML 保留了减层和确定性设置，适合快速验证，不建议直接作为正式长程训练配置。
-正式训练时复制本示例 YAML，并按训练目标调整：
+正式训练时复制对应任务的 YAML，按数据规模调整训练步数，并配置检查点保存路径：
 
 ```yaml
 data:
@@ -248,8 +254,6 @@ training:
 `dit_num_layers` 应与训练目标一致。完整 MiniMax-H3 transformer 包含 50 个 DiT block；
 减层仅用于资源受限的开发验证。
 
-默认 `training.save: ''` 不保存checkpoint；仅将 `save_interval` 设为0不会禁止训练结束时保存。
-
 ## 环境变量声明
 
 | 环境变量 | 说明 | 默认值 |
@@ -268,14 +272,13 @@ training:
 
 ## 注意事项
 
-- FL2VA 必须加载 FL2VA transformer，并使用包含首尾帧条件的 FL2VA 缓存；
+- 训练权重及预计算缓存需要和任务对应，T2VA 与 FL2VA 使用不同的缓存；
 - `model.model_name_or_path` 与 `training.load` 应指向同一份初始 transformer 权重；
 - `ulysses_parallel_size > 1` 时需要使用 `flash_attention_2`，Attention head数须能被并行度整除；
 - 当前只支持 Ulysses CP，`ring_attention_size` 保持为1，`micro_batch_size` 保持为1；
 - 不要移除或将 AdaLN 调制函数中的 `.float()` 移到 `index_select` 之后；这会改变 BF16
   反向重复索引的累加精度，导致训练轨迹分叉；
-- 示例配置的 `loss_replay_seed` 和固定数据顺序用于确定性验证，正式训练应按实际任务配置。
-  `loss_replay_seed` 固定噪声及 timestep 随机输入，不复用loss值；跨仓对照时两边应使用相同层数及训练设置。
+- 精度对照时可在 `model` 中设置 `loss_replay_seed` 固定噪声和 timestep，并固定数据顺序、层数及其他训练设置。
 
 ### GPU\NPU BF16 反向精度注意事项
 
@@ -289,7 +292,8 @@ FP32，而 GPU 通常按 BF16 累加，因此会出现以下差异：
 - 差异主要出现在训练反向和 optimizer 更新，前向推理不受该反向归约差异影响。
 
 为保持 GPU/NPU 训练精度对齐，AdaLN 调制路径需要在 `index_select` **之前**将参数转为
-FP32，并在输出端恢复为输入 dtype。当前实现应保持如下形式：
+FP32。示例默认在输出端恢复输入 dtype。开启 `model.adaln_cast_before_modulation` 后，回转移动到索引之后、逐元素计算之前。
+默认路径的计算形式如下：
 
 ```python
 def _modulate_scale_shift(x, shift, scale, indices):
