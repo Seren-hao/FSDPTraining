@@ -62,7 +62,7 @@ dataset_param下的basic_parameters、preprocess_parameters和attr用于组织�
 | :--- | :--- | :--- | :--- |
 | lr | float | 5e-05 | 训练使用的目标学习率，按模型和任务设置。 |
 | optimizer | Literal['adamw', 'adamw_swap', 'muon'] | adamw | 优化器类型，支持adamw、adamw_swap和muon。 |
-| micro_batch_size | int | 1 | 单个数据并行rank的训练微批次大小。 |
+| micro_batch_size | int | 1 | 单个数据并行rank的训练微批次大小。两种随机批采样器在各rank分配样本前，丢弃每轮末尾不足`micro_batch_size × 数据并行规模`的样本，保证各rank微批数相同。 |
 | gradient_accumulation_steps | Optional[int] | None | 梯度累积次数，None时配置初始化为1。全局批大小按micro_batch_size、数据并行规模和该值的乘积计算。 |
 | train_iters | int | 10000 | 训练总迭代数，每次优化器更新计一次。 |
 | plugin | List[str] | [] | 模型与数据集插件的导入路径列表，用于注册当前训练所需的模型和数据处理入口。 |

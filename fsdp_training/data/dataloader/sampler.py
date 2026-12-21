@@ -23,8 +23,7 @@ class BaseRandomBatchSampler(StatefulDistributedSampler):
             This sampler uses only the epoch as its random seed. To control the
             shuffle with a seed, use :class:`SeedRandomBatchSampler`. Default: ``0``.
         drop_last (bool, optional): if ``True``, then the sampler will drop the
-            tail of the data to make it evenly divisible across the number of
-            replicas. Default: ``True``. (It is not implemented that the drop_last is false.)
+            last incomplete global microbatch across all replicas. Only ``True`` is supported.
         block_shuffle (bool, optional): If ``True`` and :attr:`shuffle=True`,
             the random permutation is applied at the granularity of "blocks"
             (block size = ``micro_batch_size * num_replicas``, i.e. the total
@@ -128,7 +127,8 @@ class BaseRandomBatchSampler(StatefulDistributedSampler):
                         torch.randperm(full_bucket_size, generator=g).tolist()
             else:
                 idx_range_total = list(range(full_bucket_size))
-            idx_range_active = idx_range_total[full_bucket_offset:]
+            # Trim the global tail before distributing indices across ranks.
+            idx_range_active = idx_range_total[full_bucket_offset:active_total_samples]
             idx_range = idx_range_active[self.rank::self.num_replicas]
 
         batch = []
