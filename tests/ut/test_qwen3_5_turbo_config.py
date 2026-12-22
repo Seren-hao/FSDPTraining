@@ -1,10 +1,19 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+from fsdp_turbo.ops import registry
+from fsdp_turbo.ops.config import OpsConfig, OpsPolicyConfig
 from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeConfig
 
 from fsdp_training.models.qwen3_5_moe import modeling_qwen3_5_moe as training_model
 from fsdp_training.params.model_args import ModelArguments
+
+
+@pytest.fixture(autouse=True)
+def _isolate_turbo_ops(monkeypatch):
+    monkeypatch.setattr(registry, "_OPS_BACKEND_CONFIG", None)
+    monkeypatch.setattr(registry, "_CALLABLE_CACHE", {})
 
 
 def _config():
@@ -13,6 +22,48 @@ def _config():
 
 def _features():
     return SimpleNamespace(loss_cfg=SimpleNamespace(router_aux_loss_coef=0.25))
+
+
+@pytest.mark.parametrize(
+    'settings, expected',
+    [
+        ({}, 'eager'),
+        ({'use_fused_gdn': True}, None),
+        ({'use_fused_gdn': False, 'gdn_implementation': 'auto'}, None),
+        ({'gdn_implementation': ' EAGER '}, 'eager'),
+        ({'gdn_implementation': ' ASCENDC '}, 'ascendc'),
+    ],
+)
+def test_training_applies_gdn_choice_without_changing_other_ops(monkeypatch, settings, expected):
+    monkeypatch.setattr(training_model, 'IS_NPU_AVAILABLE', True)
+    previous = OpsConfig(
+        chunk_gated_delta_rule='ascendc',
+        rms_norm='eager',
+        config=OpsPolicyConfig(enable_fallback=['rms_norm']),
+    )
+    registry.set_ops_backend_config(previous)
+    config = training_model.Qwen3_5MoeForConditionalGeneration.overwrite_transformer_config(
+        _config(), ModelArguments(**settings), _features()
+    )
+    assert registry.get_ops_backend_config() is previous
+    with patch.object(training_model.TurboQwen3_5MoeForConditionalGeneration, '__init__', return_value=None):
+        training_model.Qwen3_5MoeForConditionalGeneration(config)
+    active = registry.get_ops_backend_config()
+    assert active.chunk_gated_delta_rule == expected
+    assert active.rms_norm == previous.rms_norm
+    assert active.config == previous.config
+    assert previous.chunk_gated_delta_rule == 'ascendc'
+
+
+def test_invalid_npu_choice_leaves_ops_unchanged(monkeypatch):
+    monkeypatch.setattr(training_model, 'IS_NPU_AVAILABLE', False)
+    previous = OpsConfig(chunk_gated_delta_rule='eager')
+    registry.set_ops_backend_config(previous)
+    with pytest.raises(ValueError, match='requires an NPU'):
+        training_model.Qwen3_5MoeForConditionalGeneration.overwrite_transformer_config(
+            _config(), ModelArguments(gdn_implementation='ascendc'), _features()
+        )
+    assert registry.get_ops_backend_config() is previous
 
 
 def test_training_maps_explicit_backend_options_without_mutating_input(monkeypatch):

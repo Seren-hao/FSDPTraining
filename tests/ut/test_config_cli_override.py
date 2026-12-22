@@ -18,7 +18,7 @@ def test_nested_cli_override_is_validated_and_applied(monkeypatch):
         ],
     )
 
-    args = ConfigManager().load_and_parse()
+    args = ConfigManager(allow_register_yaml_fields=False).load_and_parse()
 
     assert args.training.train_iters == 1
     assert args.training.load == "/tmp/model"
