@@ -76,6 +76,7 @@ def test_training_maps_explicit_backend_options_without_mutating_input(monkeypat
     )
     assert result is not original
     assert result.text_config.gdn_implementation == 'ascendc'
+    assert result.text_config.gdn_qk_l2norm_mode == 'fused'
     assert result.text_config.causal_conv1d_implementation == 'ascendc'
     assert result.text_config.use_grouped_expert_matmul is True
     assert result.text_config.router_aux_loss_coef == 0.25
@@ -97,3 +98,19 @@ def test_training_rejects_unsupported_backend():
         training_model.Qwen3_5MoeForConditionalGeneration.overwrite_transformer_config(
             _config(), SimpleNamespace(gdn_implementation='unknown'), _features()
         )
+
+
+def test_training_maps_external_gdn_norm(monkeypatch):
+    monkeypatch.setattr(training_model, 'IS_NPU_AVAILABLE', True)
+    original = _config()
+    args = ModelArguments(gdn_implementation='ascendc', gdn_qk_l2norm_mode='external')
+    result = training_model.Qwen3_5MoeForConditionalGeneration.overwrite_transformer_config(original, args, _features())
+    assert result.text_config.gdn_qk_l2norm_mode == 'external'
+    assert not hasattr(original.text_config, 'gdn_qk_l2norm_mode')
+
+
+@pytest.mark.parametrize('mode,backend', [('typo', 'ascendc'), ('external', 'auto'), ('external', 'eager')])
+def test_training_rejects_invalid_gdn_norm(mode, backend):
+    args = ModelArguments(gdn_implementation=backend, gdn_qk_l2norm_mode=mode)
+    with pytest.raises(ValueError, match='gdn_qk_l2norm_mode'):
+        training_model.Qwen3_5MoeForConditionalGeneration.overwrite_transformer_config(_config(), args, _features())

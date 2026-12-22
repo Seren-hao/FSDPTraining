@@ -64,6 +64,12 @@ class Qwen3_5MoeForConditionalGeneration(TurboQwen3_5MoeForConditionalGeneration
             if not isinstance(implementation, str) or implementation.strip().lower() not in ("auto", "eager", "ascendc"):
                 raise ValueError(f"{name} must be one of: auto, eager, ascendc.")
             setattr(text, name, implementation.strip().lower())
+        mode = getattr(model_args, "gdn_qk_l2norm_mode", "fused")
+        if not isinstance(mode, str) or mode.strip().lower() not in ("fused", "external"):
+            raise ValueError("gdn_qk_l2norm_mode must be one of: fused, external.")
+        text.gdn_qk_l2norm_mode = mode.strip().lower()
+        if text.gdn_qk_l2norm_mode == "external" and text.gdn_implementation != "ascendc":
+            raise ValueError("gdn_qk_l2norm_mode=external requires gdn_implementation=ascendc.")
         text.use_grouped_expert_matmul = getattr(model_args, "use_grouped_expert_matmul", False)
         if not IS_NPU_AVAILABLE and "ascendc" in (text.gdn_implementation, text.causal_conv1d_implementation):
             raise ValueError("Qwen3.5 AscendC computation requires an NPU.")
