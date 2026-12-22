@@ -4,7 +4,6 @@ parallel:
   fsdp_plan:
     apply_modules: # 如果要开prefetch的话，请不要随意修改apply_modules的顺序
       - model.visual
-      - model.visual.blocks.{*}
       - model.language_model.embed_tokens
       - model.language_model
       - model.language_model.layers.{*}
@@ -40,7 +39,7 @@ data:
 
     # 数据预处理
     preprocess_parameters:
-      model_name_or_path: &HF_MODEL_LOAD_PATH ./ckpt/hf_path/Qwen35-xxB # 替换为原始hf权重
+      model_name_or_path: &HF_MODEL_LOAD_PATH ./ckpt/hf_path/Qwen3.5-35B-A3B # 替换为原始hf权重
       use_fast_tokenizer: true
       split_special_tokens: false
       image_max_pixels: 262144
@@ -97,6 +96,7 @@ model:
   #   - model.visual
   # 融合算子配置
   gdn_implementation: ascendc
+  gdn_qk_l2norm_mode: external # fused | external
   causal_conv1d_implementation: ascendc
   use_grouped_expert_matmul: true
 
@@ -112,6 +112,20 @@ features:
       apply_modules:
         - model.visual.blocks.{*}
         - model.language_model.layers.{*}
+      op_replay_scopes:
+      - name: gdn
+        apply_modules:
+        - model.language_model.layers.{*}.linear_attn
+        cache_ops:
+        - fsdp_turbo.chunk_gdn_core_fwd.default
+        save_rng: true
+      - name: flash_attention
+        apply_modules:
+        - model.language_model.layers.{*}.self_attn
+        - model.visual.blocks.{*}.attn
+        cache_ops:
+        - npu.npu_fusion_attention.default
+        save_rng: true
   # chunkloss配置
   enable_chunk_loss: true
   chunkloss_plan:
@@ -156,9 +170,9 @@ training:
   no_load_rng: true  # Do not load RNG state; load by default.
   no_save_optim: true  # Do not save optimizer state; save by default.
   no_save_rng: true  # Do not save RNG state; save by default.
-  # load: ./ckpt/hf_path/Qwen35-xxB  # 根据load_format替换为hf权重或转换后的dcp权重路径
+  load: ./ckpt/hf_path/Qwen3.5-35B-A3B # 根据load_format替换为hf权重或转换后的dcp权重路径
   load_format: auto  # 可配置hf或dcp，置为auto时会根据文件格式自动判断，当加载hf权重时需将no_load_optim和no_load_rng置为true
-  # save: ./save_path
+  save: ./save_path
   save_format: dcp  # 可配置hf或dcp，当保存为hf权重时需将no_save_optim和no_save_rng置为true
   use_deter_comp: false
   plugin:

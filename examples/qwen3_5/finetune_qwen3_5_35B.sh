@@ -11,7 +11,7 @@ export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 # export TRITON_CACHE_DIR=./triton_cache
 # rm -rf $TRITON_CACHE_DIR/*
 
-NPUS_PER_NODE=16 # A3 系列设置为16，950 系列设置为8
+NPUS_PER_NODE=16 # Atlas A3训练系列产品设置为16，Ascend 950PR&950DT系列产品设置为8
 MASTER_ADDR=localhost
 MASTER_PORT=6000
 NNODES=1
@@ -38,6 +38,10 @@ mkdir -p logs
 torchrun $DISTRIBUTED_ARGS fsdp_training/train/trainer.py \
     ${config_path} \
     2>&1 | tee logs/train_${logfile}.log
+train_status=${PIPESTATUS[0]}
+if (( train_status != 0 )); then
+    exit "$train_status"
+fi
 
 STEP_TIME=`grep "elapsed time per iteration" logs/train_${logfile}.log | awk -F 'elapsed time per iteration [(]ms[)]:' '{print$2}' | awk -F '|' '{print$1}' | head -n 200 | tail -n 100 | awk '{sum+=$1} END {if (NR != 0) printf("%.1f",sum/NR)}'`
 GBS=`grep "global batch size" logs/train_${logfile}.log | awk -F 'global batch size:' '{print$2}' | awk -F '|' '{print$1}' | head -n 1 | awk '{print $1}'`
