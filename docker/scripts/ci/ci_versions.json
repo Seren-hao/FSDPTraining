@@ -1,16 +1,5 @@
 {
-  "base_image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-910b-openeuler24.03-py3.12",
-  "platform": {
-    "architecture": "aarch64",
-    "os": "openeuler24.03",
-    "npu": "910b",
-    "cann": "9.2.0"
-  },
   "default_env": "ci_main",
-  "miniconda": {
-    "url": "https://repo.anaconda.com/miniconda/Miniconda3-py312_26.1.1-1-Linux-aarch64.sh",
-    "sha256": "0a84d50ec92fbb248e31bff0a5888bf2f4dc322fc979e94ecc6e9946d0324ce7"
-  },
   "pip_index_url": "https://repo.huaweicloud.com/repository/pypi/simple",
   "extra_index_urls": [
     "https://mirrors.huaweicloud.com/ascend/repos/pypi",

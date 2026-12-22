@@ -26,12 +26,11 @@ for section in everything update EPOL; do
     cat >> /etc/yum.repos.d/fsdp-ci.repo <<EOF
 [$section]
 name=FSDPTraining-$section
-baseurl=https://repo.huaweicloud.com/openeuler/$RELEASE/$REPO_PATH/\$basearch/
+baseurl=https://mirrors.huaweicloud.com/openeuler/$RELEASE/$REPO_PATH/\$basearch/
 enabled=1
 gpgcheck=1
-gpgkey=https://repo.huaweicloud.com/openeuler/$RELEASE/everything/\$basearch/RPM-GPG-KEY-openEuler
+gpgkey=https://mirrors.huaweicloud.com/openeuler/$RELEASE/everything/\$basearch/RPM-GPG-KEY-openEuler
 
 EOF
 done
-yum clean all
 yum makecache

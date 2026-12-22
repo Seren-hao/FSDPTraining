@@ -1,46 +1,54 @@
-# 基础阶段：沿用基础镜像的 CANN，安装编译和运行工具。
-ARG BASE_IMAGE
+ARG BASE_IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-910b-openeuler24.03-py3.12
 FROM ${BASE_IMAGE} AS ci-base
 
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# 配置 yum 软件源，安装依赖后清理缓存。
+# 当前 CI 使用 ARM64 910B。芯片与软件栈由 BASE_IMAGE 标签校验。
+RUN [[ "$(uname -m)" == aarch64 ]] || { echo "ERROR: CI requires linux/arm64" >&2; exit 1; }
+
+# 配置 yum 软件源，安装运行工具及 CI 编译依赖。
 COPY docker/common/configure_yum_repo.sh /tmp/configure_yum_repo.sh
 RUN bash /tmp/configure_yum_repo.sh && \
     yum install -y bash ca-certificates curl git gcc gcc-c++ make cmake \
         gawk binutils patch numactl-devel libgomp libstdc++ findutils \
         tar gzip bzip2 which ffmpeg && \
-    yum clean all && rm -rf /var/cache/yum /tmp/configure_yum_repo.sh
+    yum clean all && rm -rf /var/cache/yum /var/cache/dnf /tmp/configure_yum_repo.sh
 
-# 构建阶段：安装 Miniconda，创建各个 CI 环境。
-FROM ci-base AS ci-builder
-
-COPY miniconda.sh /tmp/miniconda.sh
-RUN bash /tmp/miniconda.sh -b -p /opt/conda && rm /tmp/miniconda.sh
+# 在镜像构建阶段下载 ARM64 Miniconda，校验后安装。
+# 使用 HTTP/1.1 并在下载失败时重试。
+ARG MINICONDA_URL=https://repo.anaconda.com/miniconda/Miniconda3-py312_26.1.1-1-Linux-aarch64.sh
+ARG MINICONDA_SHA256=0a84d50ec92fbb248e31bff0a5888bf2f4dc322fc979e94ecc6e9946d0324ce7
+RUN curl --fail --location --show-error --http1.1 --retry 3 --retry-all-errors --connect-timeout 20 \
+        "$MINICONDA_URL" --output /tmp/miniconda.sh && \
+    printf '%s  /tmp/miniconda.sh\n' "$MINICONDA_SHA256" | sha256sum --check - && \
+    bash /tmp/miniconda.sh -b -p /opt/conda && \
+    rm -f /tmp/miniconda.sh && /opt/conda/bin/conda clean --all --yes
 
 ENV PATH=/opt/conda/bin:$PATH
 ENV CONDA_AUTO_UPDATE_CONDA=false
 
-# 只复制环境配置和构建脚本，项目依赖由 CI 作业安装。
 COPY docker/scripts/ci/ /opt/fsdp-ci/
-# 通过 conda run 选择环境并加载 CANN，安装核心包与预编译的 FLA-NPU wheel。
-RUN python /opt/fsdp-ci/build_ci_envs.py --build && \
-    conda clean --all --yes && rm -rf /root/.cache/pip /root/.triton /tmp/*
 
-# 最终阶段：保留环境、依赖清单和验收脚本。
-FROM ci-base AS final
+# 每次构建重新获取分支声明，声明内容不变时复用依赖安装层。
+FROM ci-base AS project-files
+ARG BASE_IMAGE
+ARG BUILD_TIMESTAMP
+RUN : "${BUILD_TIMESTAMP:?Set BUILD_TIMESTAMP to UTC YYYYMMDDTHHMMSSZ}" && \
+    python /opt/fsdp-ci/build_ci_envs.py --fetch-projects --base-image "$BASE_IMAGE"
 
-COPY --from=ci-builder /opt/conda/ /opt/conda/
-COPY --from=ci-builder /opt/fsdp-ci/ /opt/fsdp-ci/
-COPY --from=ci-builder /opt/ci-metadata/ /opt/ci-metadata/
-RUN mkdir -p /workspace/FSDPTraining
+FROM ci-base AS ci-env
+COPY --from=project-files /opt/ci-projects/ /opt/ci-projects/
+ARG BASE_IMAGE
+RUN python /opt/fsdp-ci/build_ci_envs.py --build --base-image "$BASE_IMAGE" && \
+    conda clean --all --yes
 
-ENV PATH=/opt/conda/bin:$PATH
-ENV CONDA_AUTO_UPDATE_CONDA=false
+FROM ci-env AS final
 WORKDIR /workspace/FSDPTraining
-# 在最终镜像中复查全部环境的依赖和 FLA 安装产物，不执行设备计算。
-RUN python /opt/fsdp-ci/build_ci_envs.py --check
 # 清除基础镜像可能继承的启动入口，容器使用普通 Bash。
 ENTRYPOINT []
 CMD ["/bin/bash"]
+
+ARG BUILD_TIMESTAMP
+RUN python /opt/fsdp-ci/build_ci_envs.py --write-image-tag \
+    "${BUILD_TIMESTAMP:?Set BUILD_TIMESTAMP to UTC YYYYMMDDTHHMMSSZ}"
