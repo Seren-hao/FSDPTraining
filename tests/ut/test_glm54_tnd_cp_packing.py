@@ -25,6 +25,10 @@ import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
+
+pytest.importorskip("transformers.models.glm_loop.configuration_glm_loop")
+pytest.importorskip("fsdp_turbo.models.glm.glm54")
+
 from transformers.models.glm_loop.configuration_glm_loop import GlmLoopConfig
 
 from fsdp_turbo.distributed.context_parallel.kv_allgather.tnd import (
