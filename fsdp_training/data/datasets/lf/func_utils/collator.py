@@ -272,6 +272,7 @@ class MultiModalDataCollatorForSeq2Seq(DataCollatorForSeq2Seq):
             in [
                 "glm4v",
                 "glm_ocr",
+                "glm_loop",
                 "Keye",
                 "qwen2_vl",
                 "qwen2_5_vl",
