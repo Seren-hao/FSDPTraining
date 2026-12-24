@@ -682,24 +682,37 @@ def test_bsnd_attention_mask_classification_and_4d_mask_bypass(monkeypatch):
 
     monkeypatch.setattr(torch, "empty", _safe_empty)
 
-    fake_emb = _FakeNonCpuEmbeds((1, 8, 32))
-    # 1) All-1 2D mask -> skips 4D mask, _pure_causal_mask=True, no _bsnd_query_mask
-    text_model.forward(inputs_embeds=fake_emb, attention_mask=torch.ones((1, 8), dtype=torch.long))
+    # 0) Short variable-length S=8 with loop_cycles=2 does NOT satisfy 16K SMLA constraints -> keeps HF mask for safe fallback
+    fake_emb_short = _FakeNonCpuEmbeds((1, 8, 32))
+    text_model.forward(inputs_embeds=fake_emb_short, attention_mask=torch.ones((1, 8), dtype=torch.long))
+    c_short = captured[-1]
+    assert c_short["attention_mask"] is None
+    assert c_short["kwargs"].get("_pure_causal_mask") is True
+
+    # Configure text_model metadata to match CATLASS SFA/SMLA 16K constraints (H=64, kv_lora_rank=512)
+    monkeypatch.setattr(text_model.config, "num_attention_heads", 64)
+    monkeypatch.setattr(text_model.config, "kv_lora_rank", 512)
+    fake_emb = _FakeNonCpuEmbeds((1, 16384, 32))
+    all1_16k = torch.ones((1, 16384), dtype=torch.long)
+    right_pad_16k = torch.cat([torch.ones((1, 16000), dtype=torch.long), torch.zeros((1, 384), dtype=torch.long)], dim=1)
+
+    # 1) All-1 2D mask at 16K -> skips 4D mask, _pure_causal_mask=True, no _bsnd_query_mask
+    text_model.forward(inputs_embeds=fake_emb, attention_mask=all1_16k)
     c0 = captured[-1]
     assert isinstance(c0["attention_mask"], dict) and set(c0["attention_mask"]) == {"indexed_attention", "sliding_attention"}
     assert c0["attention_mask"]["indexed_attention"].numel() == 0
     assert c0["kwargs"].get("_pure_causal_mask") is True
     assert "_bsnd_query_mask" not in c0["kwargs"]
 
-    # 2) Pure right-aligned padding -> skips 4D mask, _pure_causal_mask=True, passes _bsnd_query_mask
-    text_model.forward(inputs_embeds=fake_emb, attention_mask=right_pad)
+    # 2) Pure right-aligned padding at 16K -> skips 4D mask, _pure_causal_mask=True, passes _bsnd_query_mask
+    text_model.forward(inputs_embeds=fake_emb, attention_mask=right_pad_16k)
     c1 = captured[-1]
     assert isinstance(c1["attention_mask"], dict) and c1["attention_mask"]["indexed_attention"].numel() == 0
     assert c1["kwargs"].get("_pure_causal_mask") is True
-    assert torch.equal(c1["kwargs"]["_bsnd_query_mask"], right_pad.bool())
+    assert torch.equal(c1["kwargs"]["_bsnd_query_mask"], right_pad_16k.bool())
 
     # 3) Left padding -> falls back to standard HF 4D mask path
-    text_model.forward(inputs_embeds=fake_emb, attention_mask=left_pad)
+    text_model.forward(inputs_embeds=fake_emb_short, attention_mask=left_pad)
     c2 = captured[-1]
     assert isinstance(c2["attention_mask"], torch.Tensor) and torch.equal(c2["attention_mask"], left_pad)
     assert c2["kwargs"].get("_pure_causal_mask", False) is False

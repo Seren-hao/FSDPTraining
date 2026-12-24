@@ -4,7 +4,7 @@ parallel:
   tensor_parallel_size: 1
   expert_parallel_size: 128
   expert_fully_shard_parallel_size: 1
-  split_comm_groups: false
+  split_comm_groups: true
   fsdp_plan:
     fsdp_implementation: native
     apply_modules:

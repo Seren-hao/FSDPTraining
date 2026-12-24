@@ -8,7 +8,7 @@
    ```bash
    source /usr/local/Ascend/cann/set_env.sh
    ```
-2. 在同一 Python 环境中安装 `FSDPTurbo`、`FSDPTraining` 及包含 GLM54 模型支持的 `transformers`（基础版本 `>= 5.23.0`）和配套融合算子依赖：
+2. 在同一 Python 环境中安装 `FSDPTurbo`、`FSDPTraining` 及包含 `transformers.models.glm_loop`（`GlmLoopConfig` / `GlmLoopForConditionalGeneration`）支持的配套 `transformers` 分支版本（官方 PyPI 发布的 `transformers 5.23.0` 尚未合入 `glm_loop` 模块，当前需使用基于 `>= 5.23.0` 扩展的配套 `transformers` 分支，待上游正式合入后可切换官方发行版）：
    ```bash
    pip install -e ./FSDPTurbo
    pip install -e ./FSDPTraining
@@ -23,7 +23,8 @@
 ## 权重与数据集准备
 
 ### 1. 权重目录
-将完整 HF 权重放置于 `./ckpt/hf_path/GLM54`（或在 YAML 中修改 `model.model_name_or_path` 与 `training.load`）。目录中需包含 `config.json`、tokenizer、`processor_config.json` 及 safetensors 权重文件。
+将符合 `transformers.models.glm_loop` 规范的完整 HF 权重放置于 `./ckpt/hf_path/GLM54`（或在 YAML 中修改 `model.model_name_or_path` 与 `training.load`）。目录中需包含 `config.json`、tokenizer、`processor_config.json` 及 safetensors 权重文件。
+- 当前 `training.load_strict: true` 严格加载适配 `transformers.models.glm_loop` 参数命名与组织方式：Loop Gate 命名为 `model.language_model.loop_damp_gates.*`，MoE 专家为聚合式 3D 参数（`layers.{i}.mlp.experts.gate_up_proj` / `down_proj`）及路由参数（`layers.{i}.mlp.gate.weight` / `e_score_correction_bias`）。若外部原始 BF16 权重的 Loop Gate 命名或分专家 2D 权重组织方式不同，需先做 state_dict 权重转换后再以 `load_strict: true` 加载。
 - 如仅验证随机初始化流程，可注释 `training.load`，目录保留 `config.json`、tokenizer 与 `processor_config.json` 即可。
 
 ### 2. 数据集格式（内置 `lf` 多模态管线）
