@@ -1,3 +1,5 @@
+import dataclasses
+
 import torch
 from torch.distributed.fsdp import FSDPModule
 
@@ -5,13 +7,21 @@ from .fully_shard_parallel import fully_shard_parallel_modules, set_modules_to_p
 from .parallel_state import get_parallel_state
 from ..params.parallel_args import ParallelArguments
 from ..params.training_args import TrainingArguments
+from ..utils.import_utils import require_fsdp_turbo
 
 
 class ParallelApplier:
-    def __init__(self, parallel_config: ParallelArguments, training_config: TrainingArguments, feature_config=None):
+    def __init__(
+        self,
+        parallel_config: ParallelArguments,
+        training_config: TrainingArguments,
+        feature_config=None,
+        max_seq_length=None,
+    ):
         self.config = parallel_config
         self.training_config = training_config
         self.feature_config = feature_config
+        self.max_seq_length = max_seq_length
         self.parallel_state = get_parallel_state()
 
     def apply_cp_modules(self, model):
@@ -50,22 +60,127 @@ class ParallelApplier:
             return model
         raise NotImplementedError("Tensor parallelization is not implemented yet.")
 
+    def _to_turbo_moonep_config(self, moonep_cfg):
+        require_fsdp_turbo("moonep")
+        from fsdp_turbo.fsdp_turbo_config import MoonEPConfig as TurboMoonEPConfig
+
+        if moonep_cfg is None:
+            return TurboMoonEPConfig()
+        if isinstance(moonep_cfg, TurboMoonEPConfig):
+            return moonep_cfg
+        raw = moonep_cfg.model_dump() if hasattr(moonep_cfg, "model_dump") else dict(moonep_cfg)
+        if dataclasses.is_dataclass(TurboMoonEPConfig):
+            valid = {f.name for f in dataclasses.fields(TurboMoonEPConfig)}
+            raw = {k: v for k, v in raw.items() if k in valid}
+        return TurboMoonEPConfig(**raw)
+
+    def _build_moonep_dispatch_plan(self, model, ep_plan):
+        turbo_moon_cfg = self._to_turbo_moonep_config(ep_plan.moonep_config)
+        from fsdp_turbo.distributed.expert_parallel.moonep.plan import fill_moonep_static_shape
+        from fsdp_turbo.fsdp_turbo_config import EPPlanConfig as TurboEPPlanConfig
+
+        raw = ep_plan.model_dump() if hasattr(ep_plan, "model_dump") else dict(ep_plan)
+        raw["moonep_config"] = turbo_moon_cfg
+        if dataclasses.is_dataclass(TurboEPPlanConfig):
+            valid = {f.name for f in dataclasses.fields(TurboEPPlanConfig)}
+            raw = {k: v for k, v in raw.items() if k in valid}
+        dispatch_plan = TurboEPPlanConfig(**raw)
+
+        cp_size = (
+            max(1, int(getattr(self.config, "ulysses_parallel_size", 1)))
+            * max(1, int(getattr(self.config, "ring_attention_size", 1)))
+            * max(1, int(getattr(self.config, "kvallgather_parallel_size", 1)))
+        )
+        fill_moonep_static_shape(
+            dispatch_plan,
+            model,
+            batch_size=getattr(self.training_config, "micro_batch_size", None),
+            max_seq_length=self.max_seq_length,
+            ulysses_size=cp_size,
+        )
+        if ep_plan.moonep_config is not None:
+            ep_plan.moonep_config.tokens_per_rank = dispatch_plan.moonep_config.tokens_per_rank
+            ep_plan.moonep_config.top_k = dispatch_plan.moonep_config.top_k
+        return dispatch_plan
+
+    @staticmethod
+    def _register_moonep_lifecycle(model) -> None:
+        runtime = getattr(model, "_moonep_runtime", None)
+        if runtime is None:
+            return
+        hooks = getattr(model, "_cleanup_hooks", None)
+        if hooks is None:
+            hooks = []
+            object.__setattr__(model, "_cleanup_hooks", hooks)
+
+        def _close_runtime(rt=runtime):
+            if not getattr(rt, "closed", False):
+                rt.close()
+
+        hooks.append(_close_runtime)
+
+        if not getattr(runtime, "fsdp_owned_weights", False) and callable(getattr(runtime, "projections", None)):
+            preserve = getattr(model, "_preserve_on_to_empty", None)
+            if preserve is None:
+                preserve = []
+                object.__setattr__(model, "_preserve_on_to_empty", preserve)
+            preserve.append(
+                lambda rt=runtime: [p.parameter for p in rt.projections() if getattr(p, "parameter", None) is not None]
+            )
+
     def apply_ep_modules(self, model):
-        if not self.config.ep_plan.apply_efsdp_modules:
-            self.config.ep_plan.apply_efsdp_modules = self.config.ep_plan.apply_modules
-        if self.config.ep_plan.gradient_divide_factor is None:
-            self.config.ep_plan.gradient_divide_factor = torch.distributed.get_world_size()
-            if not hasattr(FSDPModule, "set_gradient_divide_factor"):
+        ep_plan = self.config.ep_plan
+        is_moonep = ep_plan.dispatcher == "moonep"
+        efsdp_size = self.parallel_state.expert_fully_shard_parallel_size
+        moonep_efsdp = is_moonep and efsdp_size > 1
+
+        if not ep_plan.apply_efsdp_modules and (not is_moonep or moonep_efsdp):
+            ep_plan.apply_efsdp_modules = list(ep_plan.apply_modules)
+        if ep_plan.gradient_divide_factor is None:
+            ep_plan.gradient_divide_factor = float(torch.distributed.get_world_size())
+            if not is_moonep and not hasattr(FSDPModule, "set_gradient_divide_factor"):
                 # The legacy setter scales only reduce-scatter; EDP still averages.
-                self.config.ep_plan.gradient_divide_factor /= self.parallel_state.expert_data_parallel_size
-        if self.config.expert_parallel_size > 1 and self.config.ep_plan.apply_modules:
+                ep_plan.gradient_divide_factor /= self.parallel_state.expert_data_parallel_size
+
+        if self.config.expert_parallel_size > 1 and ep_plan.apply_modules:
+            if is_moonep:
+                dispatch_plan = self._build_moonep_dispatch_plan(model, ep_plan)
+                edp_mesh = self.parallel_state.get_device_mesh("edp")
+            else:
+                dispatch_plan = ep_plan
+                edp_mesh = None
+
             from fsdp_turbo.distributed.expert_parallel.expert_parallel import expert_parallelize_modules
             from fsdp_turbo.distributed.expert_parallel.expert_fully_shard_parallel import expert_fully_shard_modules
 
-            model = expert_parallelize_modules(model, self.parallel_state.get_ep_device_mesh(), self.config.ep_plan)
-            model = expert_fully_shard_modules(model, self.parallel_state.get_ehsdp_device_mesh(), self.config.ep_plan, self.config.fsdp_plan)
-            # Remove modules already handled by efsdp from the standard FSDP plan to prevent duplicate fully_shard errors
-            self.config.fsdp_plan.apply_modules = [x for x in self.config.fsdp_plan.apply_modules if x not in self.config.ep_plan.apply_efsdp_modules]
+            model = expert_parallelize_modules(
+                model,
+                self.parallel_state.get_ep_device_mesh(),
+                dispatch_plan,
+                edp_mesh=edp_mesh,
+            )
+            if is_moonep:
+                self._register_moonep_lifecycle(model)
+
+            if not is_moonep or moonep_efsdp:
+                model = expert_fully_shard_modules(
+                    model,
+                    self.parallel_state.get_ehsdp_device_mesh(),
+                    ep_plan,
+                    self.config.fsdp_plan,
+                )
+                # Remove modules already handled by efsdp from the standard FSDP plan to prevent duplicate fully_shard errors
+                self.config.fsdp_plan.apply_modules = [
+                    x for x in self.config.fsdp_plan.apply_modules if x not in ep_plan.apply_efsdp_modules
+                ]
+            else:
+                # MoonEP with efsdp=1 owns symmetric VMM expert weights; keep ancestor FSDP units off them.
+                self.config.fsdp_plan.apply_modules = [
+                    x for x in self.config.fsdp_plan.apply_modules if x not in ep_plan.apply_modules
+                ]
+                for pattern in ep_plan.apply_modules:
+                    if pattern not in self.config.fsdp_plan.ignored_modules:
+                        self.config.fsdp_plan.ignored_modules.append(pattern)
         return model
 
     def apply_vp_modules(self, model):

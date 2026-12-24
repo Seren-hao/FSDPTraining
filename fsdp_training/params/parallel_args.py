@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional, Union, Callable
+from pydantic import Field
 import logging
 import torch
 
@@ -50,12 +51,35 @@ class TPPlanConfig(BaseArguments):
     sequence_parallel: List[str] = field(default_factory=list)
 
 
+class MoonEPConfig(BaseArguments):
+    """MoonEP symmetric-memory EP communication, memory and static-shape options."""
+    num_sms: int = Field(default=32, gt=0)
+    token_padding: int = Field(default=128, gt=0)
+    comm_stream_priority: int = -1
+    async_finish: bool = False
+    tokens_per_rank: Optional[int] = Field(default=None, gt=0)
+    top_k: Optional[int] = Field(default=None, gt=0)
+    recompute_dispatch: bool = False
+    validate_plan_invariants: bool = False
+    shmem_ip_port: Optional[str] = None
+    shmem_stream_barrier: bool = True
+    trace_enabled: bool = False
+    trace_sync_enabled: bool = False
+    vmm_probe_enabled: bool = False
+    npu_async_comm: bool = False
+    dispatch_use_udma: bool = False
+    combine_use_udma: bool = False
+    prefetch_use_udma: bool = False
+    grad_reduce_use_udma: bool = False
+
+
 class EPPlanConfig(BaseArguments):
     """Configuration for Expert Parallelism (EP) plan for MoE models."""
     apply_modules: List[str] = field(default_factory=list)
-    dispatcher: Union[Literal["all2all", "allgather", "mc2", "domino", "chunkmoe"], Callable, str] = None
+    dispatcher: Union[Literal["all2all", "allgather", "mc2", "domino", "chunkmoe", "moonep"], Callable, str] = None
     fixed_router: bool = False
     apply_efsdp_modules: List[str] = field(default_factory=list)
+    moonep_config: MoonEPConfig = field(default_factory=MoonEPConfig)
     use_npu_fused_ops: bool = True
     # Gradient divide factor for expert HSDP. When unset (None) it is
     # computed in the config validation as ep * edp * efsdp.
@@ -287,4 +311,12 @@ class ParallelArguments(BaseArguments):
                 raise ValueError(
                     f"HSDP mode requires expert_parallel_size > 1, "
                     f"got {self.expert_parallel_size}"
+                )
+        if self.ep_plan is not None and self.ep_plan.dispatcher == "moonep":
+            if self.expert_parallel_size <= 1:
+                raise ValueError("MoonEP requires expert_parallel_size > 1.")
+            if self.expert_fully_shard_parallel_size == 1 and self.ep_plan.apply_efsdp_modules:
+                raise ValueError(
+                    "MoonEP with expert_fully_shard_parallel_size=1 owns expert weights directly; "
+                    f"leave ep_plan.apply_efsdp_modules empty (got {self.ep_plan.apply_efsdp_modules})."
                 )

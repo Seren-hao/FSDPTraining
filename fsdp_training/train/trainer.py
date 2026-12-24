@@ -77,7 +77,12 @@ class Trainer:
         self.initialize()
 
         # Initialize model parallelization and feature application
-        self.model_parallel_applier = ParallelApplier(args.parallel, args.training, feature_config=args.features)
+        self.model_parallel_applier = ParallelApplier(
+            args.parallel,
+            args.training,
+            feature_config=args.features,
+            max_seq_length=self._resolve_max_seq_length(args.data),
+        )
         self.model_features_applier = FeaturesApplier(args.features)
 
         builtin_callbacks = [
@@ -554,9 +559,41 @@ class Trainer:
         load_checkpointer, _ = self.get_checkpointers()
         return load_checkpointer
 
+    @staticmethod
+    def _resolve_max_seq_length(data_config) -> Optional[int]:
+        if data_config is None:
+            return None
+        dataset_param = getattr(data_config, "dataset_param", None)
+        basic_params = getattr(dataset_param, "basic_parameters", None)
+        for container in (basic_params, dataset_param, data_config):
+            if container is None:
+                continue
+            for attr in ("cutoff_len", "max_seq_length", "seq_length"):
+                val = getattr(container, attr, None)
+                if val is not None and int(val) > 0:
+                    return int(val)
+        return None
+
+    def close(self):
+        """Release registered distributed runtime resources before process exit."""
+        model = getattr(self, "model", None)
+        if model is None:
+            return
+        hooks = getattr(model, "_cleanup_hooks", None)
+        if hooks:
+            for hook in list(hooks):
+                hook()
+            hooks.clear()
+        runtime = getattr(model, "_moonep_runtime", None)
+        if runtime is not None and not getattr(runtime, "closed", False):
+            runtime.close()
+
     def train(self):
         """Start the training process."""
-        self.trainer.train()
+        try:
+            self.trainer.train()
+        finally:
+            self.close()
 
 
 if __name__ == "__main__":

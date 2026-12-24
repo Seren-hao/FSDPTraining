@@ -517,6 +517,15 @@ def get_param_groups(
     return param_groups
 
 
+def _is_ep_param(param: torch.nn.Parameter) -> bool:
+    """Return True if param is a DTensor sharded on efsdp or ep mesh (incl. MoonEP efsdp=1)."""
+    if DTensor is None or not isinstance(param, DTensor):
+        return False
+    mesh = getattr(param, "device_mesh", None)
+    names = getattr(mesh, "mesh_dim_names", ()) if mesh is not None else ()
+    return "efsdp" in names or "ep" in names
+
+
 def build_ep_fsdp2_optimizer(
     model: "nn.Module",
     lr: float = 1e-3,
@@ -564,14 +573,10 @@ def build_ep_fsdp2_optimizer(
             for p in group_params:
                 if not p.requires_grad:
                     continue
-                if DTensor is not None and isinstance(p, DTensor):
-                    mesh = getattr(p, "device_mesh", None)
-                    names = getattr(mesh, "mesh_dim_names", []) if mesh is not None else []
-                    # 根据是否有efsdp mesh才获取参数
-                    if "efsdp" in names:
-                        group_ep_params.append(p)
-                        continue
-                group_non_ep_params.append(p)
+                if _is_ep_param(p):
+                    group_ep_params.append(p)
+                else:
+                    group_non_ep_params.append(p)
 
             # Create subgroups with weight decay handling
             if group_ep_params:
@@ -605,13 +610,10 @@ def build_ep_fsdp2_optimizer(
         for _, p in model.named_parameters():
             if not p.requires_grad:
                 continue
-            if DTensor is not None and isinstance(p, DTensor):
-                mesh = getattr(p, "device_mesh", None)
-                names = getattr(mesh, "mesh_dim_names", []) if mesh is not None else []
-                if "efsdp" in names:
-                    ep_params.append(p)
-                    continue
-            non_ep_params.append(p)
+            if _is_ep_param(p):
+                ep_params.append(p)
+            else:
+                non_ep_params.append(p)
 
         # Build param groups with weight decay handling
         ep_groups = _make_param_groups_for_subset(model, ep_params, weight_decay, no_decay_modules, no_decay_params)

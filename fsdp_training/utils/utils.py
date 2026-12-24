@@ -21,6 +21,28 @@ from .device import get_device_type, get_torch_device, is_cpu_dtensor
 logger = logging.getLogger(__name__)
 
 
+def _collect_preserved_param_ids(model: torch.nn.Module) -> set[int]:
+    """Collect parameter ids owned by external device allocators (e.g., MoonEP VMM)."""
+    preserved: set[int] = set()
+    hooks = getattr(model, "_preserve_on_to_empty", None)
+    if hooks is not None:
+        items = hooks() if callable(hooks) else hooks
+        for item in items:
+            params = item() if callable(item) else (item,)
+            for param in params:
+                if param is not None:
+                    preserved.add(id(param))
+    runtime = getattr(model, "_moonep_runtime", None)
+    if runtime is not None and not getattr(runtime, "fsdp_owned_weights", False):
+        projections = getattr(runtime, "projections", None)
+        if callable(projections):
+            for proj in projections():
+                param = getattr(proj, "parameter", None)
+                if param is not None:
+                    preserved.add(id(param))
+    return preserved
+
+
 def to_empty_if_needed(
     model,
     device: torch.device | str | int | None,
@@ -65,8 +87,11 @@ def to_empty_if_needed(
           - Non-meta tensors:         untouched (same object, no copy)
     """
     device = torch.empty((), device=device).device
+    preserved_param_ids = _collect_preserved_param_ids(model)
 
     def _replace_tensor(t):
+        if id(t) in preserved_param_ids:
+            return t
         if is_cpu_dtensor(t):
             return torch.empty_like(t, device="cpu") if t.is_meta else t
         # Case 1: This is a trainable parameter (subclass of torch.Tensor with requires_grad)
