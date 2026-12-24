@@ -1,0 +1,173 @@
+# GLM54 全层全参 128p (16x8, 78L-256E, 16K) 多模态预训练配置
+parallel:
+  fully_shard_parallel_size: 128
+  tensor_parallel_size: 1
+  expert_parallel_size: 128
+  expert_fully_shard_parallel_size: 1
+  split_comm_groups: false
+  fsdp_plan:
+    fsdp_implementation: native
+    apply_modules:
+    - model.visual.blocks.{*}
+    - model.visual
+    - model.language_model.embed_tokens
+    - model.language_model.layers.{*}
+    - lm_head
+    param_dtype: bf16
+    reduce_dtype: fp32
+    output_dtype: null
+    reshard_after_forward: true
+    num_to_forward_prefetch: 2
+    num_to_backward_prefetch: 2
+    cpu_offload: false
+    cast_forward_inputs: false
+    hook_modules:
+    - model.language_model.layers.{*}
+  ep_plan:
+    apply_modules:
+    - model.language_model.layers.{*}.mlp.experts
+    apply_efsdp_modules:
+    - model.language_model.layers.{*}.mlp.experts
+    dispatcher: chunkmoe
+    enable_efsdp_prefetch: false
+    use_fused_ops: true
+    use_swiglu: true
+    moe_num_chunks: 2
+    chunk_moe_recompute: false
+    fixed_router: false
+model:
+  model_id: glm54
+  model_name_or_path: &model_path ./ckpt/hf_path/GLM54
+  attn_implementation: eager
+  dtype: auto
+  indexer_loss_coeff: 0.1
+data:
+  dataset_param:
+    dataset_type: lf
+    attr:
+      images: images
+      messages: messages
+      role_tag: role
+      content_tag: content
+      user_tag: user
+      assistant_tag: assistant
+    basic_parameters:
+      dataset: ./data/glm54/coco_lf_pretrain_16k.json
+      cutoff_len: 16384
+      stage: pretrain
+      packing: false
+      template: glm5_next
+      cache_dir: ./data/glm54/cache_16k
+      overwrite_cache: false
+      preprocess_on_fly: true
+      preprocessing_batch_size: 1000
+      preprocessing_num_workers: 8
+    preprocess_parameters:
+      model_name_or_path: *model_path
+      use_fast_tokenizer: true
+      split_special_tokens: false
+      image_max_pixels: 262144
+      image_min_pixels: 1024
+  dataloader_param:
+    dataloader_mode: sampler
+    sampler_type: ContiguousBatchSampler
+    num_workers: 2
+    pin_memory: true
+    shuffle: false
+    drop_last: true
+    enable_preload: false
+    collate_param:
+      model_name: qwen3vl
+      ignore_pad_token_for_loss: true
+      pad_to_multiple_of: 8
+features:
+  loss_cfg:
+    loss_type: raw
+    router_aux_loss_coef: 0
+  recompute: true
+  recompute_plan:
+    apply_modules:
+    - model.visual.blocks.{*}
+    - model.language_model.layers.{*}
+    flatten_inputs: true
+    op_replay_scopes:
+    - name: activation_replay
+      apply_modules:
+      - model.language_model.layers.{*}.self_attn
+      save_rng: false
+      cache_ops:
+      - npu.npu_sparse_lightning_indexer_grad_kl_loss.default
+  enable_activation_offload: true
+  activation_offload_plan:
+    impl: stash
+    apply_modules:
+    - model.visual.blocks.{*}
+    - model.language_model.layers.{*}
+  swap_plan:
+    capacity_mb: 512.0
+    keep_rate: 0.0
+    enable_prefetch: true
+    cpu_arena_slab_size_mb: 256.0
+    pin_memory: true
+    eviction_policy: fifo
+  enable_chunk_loss: true
+  chunkloss_plan:
+    apply_module: lm_head
+    impl_type: legacy
+    chunk_size: 1024
+  enable_grad_norm_overlap: true
+training:
+  micro_batch_size: 1
+  gradient_accumulation_steps: 1
+  train_iters: 100
+  seed: 42
+  init_model_with_meta_device: true
+  use_deter_comp: false
+  load: *model_path
+  load_format: hf
+  load_strict: true
+  load_rank0_and_broadcast: false
+  no_load_optim: true
+  no_load_rng: true
+  optimizer: adamw_swap
+  mem_fraction_static: 0.3
+  adam_fused: false
+  lr: 1.0e-05
+  lr_min: 1.0e-05
+  lr_decay_style: constant
+  lr_warmup_ratio: 0.0
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.99
+  adam_eps: 1.0e-08
+  clip_grad: 1.0
+  clip_grad_foreach: true
+  save_interval: 0
+  log_interval: 1
+  save_format: dcp
+  allow_hf32: false
+  plugin:
+  - fsdp_training/models/glm54
+  - fsdp_training/data/datasets/lf
+tools:
+  memory_profile:
+    mem_info: true
+  profile:
+    enable: false
+    profile_type: static
+    ranks:
+    - 0
+    static_param:
+      level: level1
+      with_stack: false
+      with_memory: false
+      record_shapes: true
+      with_cpu: true
+      save_path: ./profiling/glm54
+      start_step: 5
+      end_step: 6
+      warmup_steps: 1
+      data_simplification: true
+      analyse_flag: false
+      ranks:
+      - 0
