@@ -282,7 +282,7 @@ def test_to_empty_if_needed_preserves_registered_and_runtime_vmm_params():
     assert mod.other.is_meta
 
 
-def test_trainer_close_runs_cleanup_hooks_on_exception_and_normal_exit():
+def test_trainer_cleanup_runtime_resources_on_exception_and_idempotency():
     trainer = Trainer.__new__(Trainer)
     model = nn.Module()
     closed = []
@@ -290,6 +290,7 @@ def test_trainer_close_runs_cleanup_hooks_on_exception_and_normal_exit():
     fake_rt.close = MagicMock(side_effect=lambda: (closed.append("rt"), setattr(fake_rt, "closed", True)))
     object.__setattr__(model, "_moonep_runtime", fake_rt)
     object.__setattr__(model, "_cleanup_hooks", [lambda: closed.append("hook")])
+    ParallelApplier._register_moonep_lifecycle(model)
     trainer.model = model
 
     trainer.trainer = MagicMock()
@@ -299,9 +300,32 @@ def test_trainer_close_runs_cleanup_hooks_on_exception_and_normal_exit():
 
     assert closed == ["hook", "rt"]
     fake_rt.close.assert_called_once()
-    # Second close is idempotent
-    trainer.close()
+    # Second cleanup call is idempotent
+    trainer._cleanup_runtime_resources()
     assert closed == ["hook", "rt"]
+
+    # Cleanup runs strictly via _cleanup_hooks without hardcoded _moonep_runtime coupling
+    unregistered_model = nn.Module()
+    unregistered_rt = types.SimpleNamespace(closed=False, close=MagicMock())
+    object.__setattr__(unregistered_model, "_moonep_runtime", unregistered_rt)
+    trainer.model = unregistered_model
+    trainer._cleanup_runtime_resources()
+    unregistered_rt.close.assert_not_called()
+
+    # An exception in one hook must not prevent remaining hooks from running
+    failing_model = nn.Module()
+    ran = []
+
+    def _failing_hook():
+        ran.append("first")
+        raise RuntimeError("hook failed")
+
+    object.__setattr__(failing_model, "_cleanup_hooks", [_failing_hook, lambda: ran.append("second")])
+    trainer.model = failing_model
+    with pytest.raises(RuntimeError, match="hook failed"):
+        trainer._cleanup_runtime_resources()
+    assert ran == ["first", "second"]
+    assert getattr(failing_model, "_cleanup_hooks") == []
 
     # Also verify _resolve_max_seq_length helper
     data_cfg = types.SimpleNamespace(dataset_param=types.SimpleNamespace(basic_parameters=types.SimpleNamespace(cutoff_len=16384)))

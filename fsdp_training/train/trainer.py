@@ -574,26 +574,32 @@ class Trainer:
                     return int(val)
         return None
 
-    def close(self):
-        """Release registered distributed runtime resources before process exit."""
+    def _cleanup_runtime_resources(self):
+        """Release registered runtime resources before process exit."""
         model = getattr(self, "model", None)
         if model is None:
             return
         hooks = getattr(model, "_cleanup_hooks", None)
-        if hooks:
-            for hook in list(hooks):
+        if not hooks:
+            return
+        pending = list(hooks)
+        hooks.clear()
+        first_exc = None
+        for hook in pending:
+            try:
                 hook()
-            hooks.clear()
-        runtime = getattr(model, "_moonep_runtime", None)
-        if runtime is not None and not getattr(runtime, "closed", False):
-            runtime.close()
+            except Exception as exc:  # pylint: disable=broad-except
+                if first_exc is None:
+                    first_exc = exc
+        if first_exc is not None:
+            raise first_exc
 
     def train(self):
         """Start the training process."""
         try:
             self.trainer.train()
         finally:
-            self.close()
+            self._cleanup_runtime_resources()
 
 
 if __name__ == "__main__":
